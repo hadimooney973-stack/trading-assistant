@@ -17,6 +17,9 @@ Methodology (end-of-day scan):
   doesn't inflate its own baseline.
 * ``relative_volume``: scan-bar volume divided by ``avg_volume``.
 
+All metrics come from :mod:`trading_assistant.indicators`, the single
+implementation of each formula.
+
 Ranking: relative volume (descending), then absolute percentage change
 (descending), then symbol, so the order is deterministic.
 
@@ -39,6 +42,7 @@ from trading_assistant.data_provider import (
     TimeLike,
     to_market_timestamp,
 )
+from trading_assistant.indicators import average_volume, pct_change, relative_volume
 
 logger = logging.getLogger(__name__)
 
@@ -111,25 +115,23 @@ def compute_scan_metrics(symbol: str, daily_bars: pd.DataFrame, lookback_days: i
     if len(daily_bars) < needed:
         raise DataError(f"need {needed} daily bars, have {len(daily_bars)}")
     window = daily_bars.iloc[-needed:]
-    scan_bar = window.iloc[-1]
-    baseline = window.iloc[:-1]
+    close = window["close"]
+    volume = window["volume"]
 
-    avg_volume = float(baseline["volume"].mean())
-    if avg_volume <= 0:
+    avg_volume = float(average_volume(volume, lookback_days).iloc[-1])
+    if not avg_volume > 0:
         raise DataError("zero average volume in lookback window")
-    close = float(scan_bar["close"])
-    prev_close = float(baseline["close"].iloc[-1])
     timestamp = pd.Timestamp(window.index[-1])
     return ScanMetrics(
         symbol=symbol,
         bar_date=timestamp.date(),
-        close=close,
-        prev_close=prev_close,
-        pct_change=(close / prev_close - 1.0) * 100.0,
-        volume=float(scan_bar["volume"]),
+        close=float(close.iloc[-1]),
+        prev_close=float(close.iloc[-2]),
+        pct_change=float(pct_change(close).iloc[-1]),
+        volume=float(volume.iloc[-1]),
         avg_volume=avg_volume,
-        relative_volume=float(scan_bar["volume"]) / avg_volume,
-        avg_dollar_volume=float((baseline["close"] * baseline["volume"]).mean()),
+        relative_volume=float(relative_volume(volume, lookback_days).iloc[-1]),
+        avg_dollar_volume=float(average_volume(close * volume, lookback_days).iloc[-1]),
     )
 
 

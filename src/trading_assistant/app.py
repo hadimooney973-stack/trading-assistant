@@ -9,12 +9,21 @@ same core modules later.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import pandas as pd
+
 from trading_assistant import __version__
 from trading_assistant.config import ConfigError, DataSource, Settings, load_settings
-from trading_assistant.data_provider import DataError, create_provider
+from trading_assistant.data_provider import (
+    BarSize,
+    DataError,
+    MarketDataProvider,
+    create_provider,
+)
+from trading_assistant.indicators import compute_indicators, relative_volume_time_of_day
 from trading_assistant.logging_setup import configure_logging
 from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
 
@@ -76,12 +85,21 @@ def render_settings(settings: Settings) -> str:
     return "\n".join(lines)
 
 
-def format_table(headers: list[str], rows: list[list[str]]) -> str:
-    """Render a plain-text table with right-aligned columns."""
+def format_table(
+    headers: list[str], rows: list[list[str]], left: frozenset[int] = frozenset()
+) -> str:
+    """Render a plain-text table. Columns are right-aligned unless listed in ``left``."""
     widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
-    line = "  ".join("-" * w for w in widths)
-    out = ["  ".join(h.rjust(w) for h, w in zip(headers, widths, strict=True)), line]
-    out += ["  ".join(c.rjust(w) for c, w in zip(row, widths, strict=True)) for row in rows]
+
+    def render(cells: list[str]) -> str:
+        parts = [
+            cell.ljust(width) if i in left else cell.rjust(width)
+            for i, (cell, width) in enumerate(zip(cells, widths, strict=True))
+        ]
+        return "  ".join(parts).rstrip()
+
+    out = [render(headers), "  ".join("-" * w for w in widths)]
+    out += [render(row) for row in rows]
     return "\n".join(out)
 
 
@@ -125,7 +143,7 @@ def render_scan_result(result: ScanResult) -> str:
     if result.candidates:
         rows = [_metrics_row(i, m) for i, m in enumerate(result.candidates, start=1)]
         lines.append(f"Candidates ({len(result.candidates)}), ranked by relative volume:")
-        lines.append(format_table(headers, rows))
+        lines.append(format_table(headers, rows, left=frozenset({1})))
     else:
         lines.append("No symbols passed the filters.")
     if result.rejected:
@@ -153,7 +171,126 @@ def scan_markets(settings: Settings) -> str:
     return render_scan_result(scan_watchlist(provider, symbols))
 
 
-def handle_choice(choice: str, settings: Settings, output: OutputFn) -> bool:
+def _fmt(value: object, kind: str = "price") -> str:
+    """Format a number for display; NaN shows as warming up."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if not isinstance(value, int | float) or math.isnan(value):
+        return "n/a (insufficient history)"
+    if kind == "pct":
+        return f"{value:+.2f}%"
+    if kind == "volume":
+        return f"{value:,.0f}"
+    if kind == "ratio":
+        return f"{value:.2f}x"
+    if kind == "plain":
+        return f"{value:.1f}"
+    return f"{value:,.2f}"
+
+
+def _vs(close: float, level: float) -> str:
+    """Describe the close relative to a level, e.g. 'above (+1.20%)'."""
+    if math.isnan(level) or level == 0:
+        return ""
+    diff = (close / level - 1.0) * 100.0
+    side = "above" if diff > 0 else "below" if diff < 0 else "at"
+    return f"close {side} ({diff:+.2f}%)"
+
+
+def indicator_report(settings: Settings, symbol: str) -> str:
+    """Latest daily and intraday indicator values for one symbol."""
+    try:
+        provider = create_provider(settings)
+        daily = compute_indicators(provider.get_daily_bars(symbol))
+    except DataError as exc:
+        return f"View Technical Indicators: {exc}"
+    last = daily.iloc[-1]
+    close = float(last["close"])
+    rows = [
+        ["Close", _fmt(close), ""],
+        ["Change (1 day)", _fmt(last["pct_change"], "pct"), ""],
+        ["SMA 20", _fmt(last["sma_20"]), _vs(close, last["sma_20"])],
+        ["SMA 50", _fmt(last["sma_50"]), _vs(close, last["sma_50"])],
+        ["EMA 9", _fmt(last["ema_9"]), _vs(close, last["ema_9"])],
+        ["EMA 21", _fmt(last["ema_21"]), _vs(close, last["ema_21"])],
+        ["RSI 14", _fmt(last["rsi_14"], "plain"), "0-100; 70/30 are conventional bands"],
+        ["ATR 14", _fmt(last["atr_14"]), f"{last['atr_14'] / close * 100:.2f}% of close"],
+        ["Hist. volatility 20d", _fmt(last["hist_vol_20"] * 100, "plain") + "%", "annualized"],
+        ["Momentum 10d", _fmt(last["momentum_10"], "pct"), ""],
+        ["Volume", _fmt(last["volume"], "volume"), ""],
+        ["Avg volume 20d", _fmt(last["avg_volume_20"], "volume"), "previous 20 days"],
+        ["Relative volume", _fmt(last["relative_volume"], "ratio"), ""],
+        ["Volume spike (>=2x)", _fmt(bool(last["volume_spike"])), ""],
+        ["Resistance 20d", _fmt(last["resistance"]), _vs(close, last["resistance"])],
+        ["Support 20d", _fmt(last["support"]), _vs(close, last["support"])],
+        ["Last swing high", _fmt(last["swing_high"]), _vs(close, last["swing_high"])],
+        ["Last swing low", _fmt(last["swing_low"]), _vs(close, last["swing_low"])],
+    ]
+    bar_date = pd.Timestamp(daily.index[-1]).date().isoformat()
+    lines = [
+        "",
+        f"TECHNICAL INDICATORS: {symbol.upper()} (source: {provider.name})",
+        "",
+        f"Daily, as of the {bar_date} close:",
+        format_table(["Indicator", "Value", "Context"], rows, left=frozenset({0, 2})),
+        "",
+    ]
+    lines += _intraday_section(provider, symbol)
+    lines.append("")
+    lines.append("Values are descriptive measurements, not trade signals.")
+    return "\n".join(lines)
+
+
+def _intraday_section(provider: MarketDataProvider, symbol: str) -> list[str]:
+    """Latest 5-minute indicator values, or a note if there is no intraday data."""
+    try:
+        bars = provider.get_intraday_bars(symbol, BarSize.MIN_5)
+    except DataError as exc:
+        return [f"Intraday (5-min): not available ({exc})."]
+    intraday = compute_indicators(bars)
+    intraday["rvol_tod"] = relative_volume_time_of_day(bars["volume"], sessions=5)
+    last = intraday.iloc[-1]
+    close = float(last["close"])
+    stamp = pd.Timestamp(intraday.index[-1]).strftime("%Y-%m-%d %H:%M")
+    rows = [
+        ["Close", _fmt(close), ""],
+        ["Session VWAP", _fmt(last["vwap"]), _vs(close, last["vwap"])],
+        ["EMA 9", _fmt(last["ema_9"]), _vs(close, last["ema_9"])],
+        ["RSI 14", _fmt(last["rsi_14"], "plain"), ""],
+        ["ATR 14", _fmt(last["atr_14"]), ""],
+        [
+            "Rel. volume (time of day)",
+            _fmt(last["rvol_tod"], "ratio"),
+            "vs same bar, prior 5 sessions",
+        ],
+    ]
+    return [
+        f"Intraday 5-min, bar starting {stamp}:",
+        format_table(["Indicator", "Value", "Context"], rows, left=frozenset({0, 2})),
+    ]
+
+
+def view_indicators(settings: Settings, input_fn: InputFn) -> str:
+    """Ask for a symbol (default: first watchlist symbol) and report its indicators."""
+    try:
+        provider = create_provider(settings)
+        default = (list(settings.watchlist) or provider.list_symbols() or [""])[0]
+    except DataError as exc:
+        return f"View Technical Indicators: {exc}"
+    prompt = f"Symbol [{default}]: " if default else "Symbol: "
+    try:
+        symbol = input_fn(prompt).strip() or default
+    except EOFError:
+        return "View Technical Indicators: cancelled."
+
+    if not symbol:
+        return "View Technical Indicators: no symbol entered."
+    return indicator_report(settings, symbol)
+
+
+def handle_choice(
+    choice: str, settings: Settings, output: OutputFn, input_fn: InputFn = input
+) -> bool:
     """Run one menu action.
 
     Returns:
@@ -168,6 +305,9 @@ def handle_choice(choice: str, settings: Settings, output: OutputFn) -> bool:
         return False
     if item.key == "1":
         output(scan_markets(settings))
+        return True
+    if item.key == "4":
+        output(view_indicators(settings, input_fn))
         return True
     if item.key == "11":
         output(render_settings(settings))
@@ -198,7 +338,7 @@ def run(settings: Settings, input_fn: InputFn = input, output: OutputFn = print)
         except EOFError:
             output("")
             break
-        keep_going = handle_choice(choice, settings, output)
+        keep_going = handle_choice(choice, settings, output, input_fn)
 
 
 def main() -> int:

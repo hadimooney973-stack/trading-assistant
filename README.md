@@ -45,6 +45,14 @@ DATA_SOURCE=csv CSV_DATA_DIR=data/sample python -m trading_assistant
 Formats, cleaning rules, the synthetic model and data limitations are in
 [docs/data.md](docs/data.md).
 
+## Indicators
+
+SMA, EMA, RSI, VWAP, ATR, relative volume (including time-of-day), average
+volume, volume spikes, percentage change, support/resistance (rolling and
+confirmed swing levels), historical volatility and momentum, all implemented
+in pandas/NumPy with look-ahead-safe trailing windows. Formulas:
+[docs/indicators.md](docs/indicators.md). Menu option 4 shows them for a symbol.
+
 ## Development
 
 ```bash

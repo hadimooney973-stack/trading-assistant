@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 2A complete.** Next: Stage 3 (quantitative indicators),
+Current stage: **Stage 3 complete.** Next: Stage 4 (pattern detection and strategy scoring),
 started only after the user types `continue`. Stage 2B (IBKR) is deferred until
 the user says "start Stage 2B".
 
@@ -11,6 +11,7 @@ the user says "start Stage 2B".
 | 1 | Stage 1: Project scaffold | `stage-1` | 2026-12-10 | Done |
 | 2 | Stage 2A: Market data layer | `stage-2a` | 2026-12-10 | Done |
 | – | Stage 2B: Interactive Brokers | – | – | Deferred |
+| 3 | Stage 3: Quantitative indicators | `stage-3` | 2026-12-10 | Done |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -41,11 +42,23 @@ the user says "start Stage 2B".
 
 **Implemented but not verified:** none. No IBKR code exists yet.
 
+### Stage 3: Quantitative indicators (`stage-3`)
+
+**Verified (run in this environment):**
+- `pytest`: 116 passed (34 new). Covers hand-computed values for every indicator;
+  EMA, RSI and ATR match independent loop-based reference implementations on
+  synthetic data; warm-up, missing-value, zero-division and invalid-window edge
+  cases; and look-ahead safety (truncation invariance on daily and 5-minute bars,
+  plus a future-shock test).
+- The scanner now uses `indicators.py`; its existing tests pass unchanged.
+- Menu item 4 (View Technical Indicators) shows daily and 5-minute snapshots
+  (synthetic and CSV); missing intraday data or short history is reported, not raised.
+- Ruff, Ruff format and strict mypy are clean.
+
+**Implemented but not verified:** none.
+
 ## Open issues / notes
 
-- Scanner metrics (relative volume, % change, average volume) are computed
-  inside `scanner.py` for now. Stage 3 should route them through `indicators.py`
-  so there is one implementation of each formula.
 - Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
 - Bid-ask spread filtering and time-of-day-adjusted intraday relative volume
   need live quotes (Stage 2B).
