@@ -24,6 +24,7 @@ from trading_assistant.candidates import (
     find_candidates,
     result_key,
 )
+from trading_assistant.claude_analyst import ClaudeAnalysis, ClaudeAnalyst, build_payload
 from trading_assistant.config import ConfigError, DataSource, Settings, load_settings
 from trading_assistant.data_provider import (
     BarSize,
@@ -348,7 +349,7 @@ _CANDIDATE_FOOTER = (
     "Ago = bars before the latest bar. R/R = reward/risk with the target capped at the nearest\n"
     "overhead resistance. Score = weighted 0-100 heuristic (not a probability); spread and\n"
     "backtest history are excluded until IBKR (Stage 2B) and backtests (Stage 7) exist.\n"
-    "Claude explanations: Stage 5. Nothing here is a recommendation to trade."
+    "Nothing here is a recommendation to trade."
 )
 
 
@@ -375,8 +376,98 @@ def render_candidates(report: CandidateReport) -> str:
     return "\n".join(lines)
 
 
-def view_candidates(settings: Settings) -> str:
-    """Run the candidate pipeline over the watchlist."""
+def make_analyst(settings: Settings) -> ClaudeAnalyst:
+    """Create the Claude analyst (tests replace this to inject a fake client)."""
+    return ClaudeAnalyst(settings.anthropic)
+
+
+def _bullets(title: str, items: list[str]) -> list[str]:
+    return [f"    {title}:"] + [f"      - {item}" for item in items] if items else []
+
+
+def render_claude_analysis(
+    analysis: ClaudeAnalysis, candidates: tuple[ScoredCandidate, ...] | list[ScoredCandidate]
+) -> str:
+    """Format Claude's analysis, clearly separated from the quantitative results."""
+    lines = ["", "CLAUDE ANALYSIS (subjective, advisory only; Python levels and scores are final)"]
+    if analysis.status == "unavailable":
+        lines.append(f"Not available: {'; '.join(analysis.issues)}")
+        return "\n".join(lines)
+    if analysis.status == "rejected" or analysis.response is None:
+        lines.append(
+            f"Rejected after {analysis.attempts} attempts: the response failed validation "
+            "or the numeric cross-check, so it is not shown. Issues:"
+        )
+        lines += [f"  - {issue}" for issue in analysis.issues[:5]]
+        if len(analysis.issues) > 5:
+            lines.append(f"  ... and {len(analysis.issues) - 5} more")
+        return "\n".join(lines)
+    lines.append(
+        f"Verified: schema-valid, and every number was cross-checked against the Python data "
+        f"(model {analysis.model}, attempt {analysis.attempts})."
+    )
+    lines += ["", f"Overview: {analysis.response.overview}"]
+    for i, c in enumerate(candidates[: len(analysis.response.assessments)], start=1):
+        a = analysis.assessment_for(f"C{i}")
+        if a is None:
+            continue
+        p = c.pattern
+        lines += [
+            "",
+            f"[C{i}] {p.symbol} {_PATTERN_LABELS.get(p.pattern.value, p.pattern.value)} "
+            f"({p.timeframe.value}): Python rank {c.rank}, score {c.total_score:.1f} | "
+            f"Claude's subjective rank {a.claude_rank}, confidence {a.confidence} "
+            "(not used in any calculation)",
+            f"    {a.summary}",
+        ]
+        lines += _bullets("Strengths", a.strengths)
+        lines += _bullets("Weaknesses", a.weaknesses)
+        lines += _bullets("Risks", a.risks)
+        lines += _bullets("Conflicting signals", a.conflicting_signals)
+        lines += _bullets("Why it may be unsuitable", a.unsuitable_reasons)
+    if analysis.response.data_limitations:
+        lines += ["", "Data limitations:"]
+        lines += [f"  - {item}" for item in analysis.response.data_limitations]
+    return "\n".join(lines)
+
+
+def _ask_claude(
+    settings: Settings,
+    candidates: tuple[ScoredCandidate, ...] | list[ScoredCandidate],
+    bars_ago: dict[str, int],
+    provider: MarketDataProvider,
+    input_fn: InputFn,
+) -> str:
+    """Offer a Claude review of the top candidates; it costs API credits, so default No."""
+    if not candidates:
+        return ""
+    analyst = make_analyst(settings)
+    if not analyst.available:
+        return (
+            "\nClaude analysis: set ANTHROPIC_MODEL (and ANTHROPIC_API_KEY, or run "
+            "`ant auth login`) in .env to enable it."
+        )
+    top = list(candidates)[:5]
+    try:
+        answer = input_fn(f"Ask Claude to explain and critique the top {len(top)}? [y/N]: ")
+    except EOFError:
+        return ""
+    if answer.strip().lower() not in {"y", "yes"}:
+        return ""
+    payload = build_payload(
+        top, data_source=settings.data_source.value, bars_ago=bars_ago, provider=provider
+    )
+    return render_claude_analysis(analyst.analyze(payload), top)
+
+
+def view_candidates(
+    settings: Settings, input_fn: InputFn | None = None, output: OutputFn | None = None
+) -> str:
+    """Run the candidate pipeline over the watchlist, optionally with Claude's review.
+
+    With ``output``, the table is emitted immediately (before the Claude prompt)
+    and only the Claude section is returned.
+    """
     try:
         provider = create_provider(settings)
         symbols = list(settings.watchlist) or provider.list_symbols()
@@ -384,7 +475,14 @@ def view_candidates(settings: Settings) -> str:
         return f"View Trading Candidates: {exc}"
     if not symbols:
         return "View Trading Candidates: the watchlist is empty."
-    return render_candidates(find_candidates(provider, symbols))
+    report = find_candidates(provider, symbols)
+    text = render_candidates(report)
+    if input_fn is None:
+        return text
+    if output is not None:
+        output(text)
+        text = ""
+    return text + _ask_claude(settings, report.candidates, report.bars_ago, provider, input_fn)
 
 
 def render_analysis(analysis: SymbolAnalysis, config: CandidateConfig) -> str:
@@ -433,7 +531,7 @@ def render_analysis(analysis: SymbolAnalysis, config: CandidateConfig) -> str:
     return "\n".join(lines)
 
 
-def analyze_stock(settings: Settings, input_fn: InputFn) -> str:
+def analyze_stock(settings: Settings, input_fn: InputFn, output: OutputFn | None = None) -> str:
     """Ask for a symbol and show its recent setups with score breakdowns."""
     try:
         provider = create_provider(settings)
@@ -451,7 +549,13 @@ def analyze_stock(settings: Settings, input_fn: InputFn) -> str:
         analysis = analyze_symbol(provider, symbol, config)
     except DataError as exc:
         return f"Analyze Individual Stock: {exc}"
-    return render_analysis(analysis, config)
+    text = render_analysis(analysis, config)
+    if output is not None:
+        output(text)  # show the breakdown before asking about Claude
+        text = ""
+    return text + _ask_claude(
+        settings, analysis.scored, dict(analysis.bars_ago), provider, input_fn
+    )
 
 
 def handle_choice(
@@ -473,10 +577,14 @@ def handle_choice(
         output(scan_markets(settings))
         return True
     if item.key == "2":
-        output(view_candidates(settings))
+        result = view_candidates(settings, input_fn, output)
+        if result:
+            output(result)
         return True
     if item.key == "3":
-        output(analyze_stock(settings, input_fn))
+        result = analyze_stock(settings, input_fn, output)
+        if result:
+            output(result)
         return True
     if item.key == "4":
         output(view_indicators(settings, input_fn))

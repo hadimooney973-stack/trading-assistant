@@ -63,6 +63,17 @@ shown. Menu option 2 ranks candidates across the watchlist; option 3 shows the
 full breakdown for one symbol. Details:
 [docs/patterns_and_scoring.md](docs/patterns_and_scoring.md).
 
+## Claude analysis (advisory only)
+
+After ranking, menus 2 and 3 offer to send the top setups to Claude for a plain
+explanation and critique: weaknesses, conflicting indicators, and reasons a
+setup may be unsuitable. Claude receives no tools and cannot change any level,
+score, rank or size. Responses must pass Pydantic validation and a numeric
+cross-check against the Python data (one retry); otherwise they are rejected and
+only Python's results are shown. Setup: sign in with `ant auth login` (or set
+`ANTHROPIC_API_KEY`) and set `ANTHROPIC_MODEL` in `.env`. Details:
+[docs/claude_integration.md](docs/claude_integration.md).
+
 ## Development
 
 ```bash

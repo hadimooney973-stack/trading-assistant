@@ -26,7 +26,7 @@ def _write(bars: pd.DataFrame, path: Path, daily: bool) -> None:
     out = bars.copy()
     # Naive New York time, the documented CSV default.
     fmt = "%Y-%m-%d" if daily else "%Y-%m-%d %H:%M:%S"
-    out.index = pd.Index(out.index.strftime(fmt), name="timestamp")
+    out.index = pd.Index(pd.DatetimeIndex(out.index).strftime(fmt), name="timestamp")
     out["volume"] = out["volume"].astype("int64")
     out.to_csv(path)
 
@@ -43,8 +43,9 @@ def main() -> None:
         daily = provider.get_daily_bars(symbol)
         _write(daily, args.out / f"{symbol}_1d.csv", daily=True)
         intraday = provider.get_intraday_bars(symbol, BarSize.MIN_5)
-        sessions = intraday.index.normalize().unique()[-INTRADAY_SESSIONS:]
-        recent = intraday[intraday.index.normalize().isin(sessions)]
+        session_dates = pd.DatetimeIndex(intraday.index).normalize()
+        sessions = session_dates.unique()[-INTRADAY_SESSIONS:]
+        recent = intraday[session_dates.isin(sessions)]
         _write(recent, args.out / f"{symbol}_5min.csv", daily=False)
     pd.DataFrame({"symbol": SAMPLE_SYMBOLS}).to_csv(args.out / "watchlist.csv", index=False)
     print(f"Wrote sample data for {len(SAMPLE_SYMBOLS)} symbols to {args.out}")

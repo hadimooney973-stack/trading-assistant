@@ -105,7 +105,11 @@ class AnthropicSettings(BaseModel):
 
     @property
     def is_configured(self) -> bool:
-        """True when both an API key and a model name are present."""
+        """True when both an API key and a model name are present.
+
+        The analyst itself only requires a model: without a key, the SDK resolves
+        credentials from its default chain (for example an `ant auth login` profile).
+        """
         return self.api_key is not None and self.model is not None
 
 
@@ -157,7 +161,9 @@ class Settings(BaseModel):
             "IBKR client ID": str(self.ibkr.client_id),
             "Custom paper port allowed": str(self.ibkr.allow_custom_paper_port),
             "Order entry enabled": str(self.ibkr.enable_orders),
-            "Anthropic API key": "set" if self.anthropic.api_key else "not set",
+            "Anthropic API key": "set"
+            if self.anthropic.api_key
+            else "not set (SDK default credentials, e.g. `ant auth login`)",
             "Anthropic model": self.anthropic.model or "not set",
             "Account equity": f"{self.risk.account_equity:,.2f}",
             "Risk per trade (%)": f"{self.risk.risk_per_trade_pct:g}",

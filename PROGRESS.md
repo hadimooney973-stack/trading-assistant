@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 4 complete.** Next: Stage 5 (Claude integration),
+Current stage: **Stage 5 complete.** Next: Stage 6 (risk management),
 started only after the user types `continue`. Stage 2B (IBKR) is deferred until
 the user says "start Stage 2B".
 
@@ -13,6 +13,7 @@ the user says "start Stage 2B".
 | – | Stage 2B: Interactive Brokers | – | – | Deferred |
 | 3 | Stage 3: Quantitative indicators | `stage-3` | 2026-12-10 | Done |
 | 4 | Stage 4: Pattern detection and strategy scoring | `stage-4` | 2026-12-10 | Done |
+| 5 | Stage 5: Claude integration | `stage-5` | 2026-12-10 | Done (live API not yet verified) |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -76,7 +77,31 @@ the user says "start Stage 2B".
 
 **Implemented but not verified:** none.
 
+### Stage 5: Claude integration (`stage-5`)
+
+**Verified (run in this environment, all API calls mocked):**
+- `pytest`: 197 passed (32 new). Covers the payload (compact, rounded, no raw
+  history, no NaN); number extraction; the cross-check (invented numbers, wrong
+  or unknown citations, wrong symbols, missing or duplicate candidates, rounded
+  quotes, numbers quoted from evidence); one retry on invalid JSON, schema
+  violations, extra fields (e.g. a `new_stop_loss`), hallucinated numbers and
+  truncation; no retry on refusal; all SDK error classes mapped to safe messages
+  that never contain the API key; no call without a model or candidates;
+  request shape (no tools, JSON-schema output); menu flows (verified,
+  declined = no call, rejected = Python-only, not configured).
+- Ruff, Ruff format and strict mypy (now including `scripts/`) are clean.
+
+**Implemented but NOT verified:**
+- A real call to the Anthropic API. No credentials exist on this machine
+  (no `.env`, no `ANTHROPIC_API_KEY`, `ant` CLI not installed). In particular, it
+  is unverified that the API accepts the generated JSON schema and that real
+  responses pass the cross-check. Run `python scripts/check_claude_analysis.py`
+  once credentials are configured.
+
 ## Open issues / notes
+
+- Live Claude verification pending (see Stage 5).
+- Claude analyses are not yet persisted (SQLite storage in Stage 8).
 
 - Scores are judgement-based heuristics; whether any pattern has an edge is
   untested until Stage 7 backtests (historical-performance component pending).

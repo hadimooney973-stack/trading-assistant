@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from trading_assistant import app as app_module
 from trading_assistant.app import (
     analyze_stock,
     format_table,
@@ -13,6 +18,7 @@ from trading_assistant.app import (
     view_candidates,
     view_indicators,
 )
+from trading_assistant.claude_analyst import AnalysisResponse, ClaudeAnalysis
 from trading_assistant.config import load_settings
 
 SAMPLE_DIR = Path(__file__).resolve().parents[1] / "data" / "sample"
@@ -133,7 +139,7 @@ def test_view_candidates_unavailable_source() -> None:
 def test_analyze_stock_shows_breakdown() -> None:
     out: list[str] = []
     handle_choice("3", load_settings({}), out.append, lambda _p: "delta")
-    text = out[-1]
+    text = "\n".join(out)
     assert "ANALYSIS: DELTA" in text
     assert "Evidence:" in text
     for name in ("relative_volume", "risk_reward", "historical_performance"):
@@ -158,3 +164,99 @@ def test_analyze_stock_without_recent_setups(tmp_path: Path) -> None:
     text = analyze_stock(settings, lambda _p: "FLAT")
     assert "No setups on the last" in text
     assert "intraday patterns skipped" in text
+
+
+# --- Stage 5: Claude review in the menu ---------------------------------------
+
+
+class FakeAnalyst:
+    """Stands in for ClaudeAnalyst; records payloads and returns a canned result."""
+
+    def __init__(self, result_factory: Callable[[dict[str, Any]], ClaudeAnalysis]) -> None:
+        self.available = True
+        self.payloads: list[dict[str, Any]] = []
+        self.result_factory = result_factory
+
+    def analyze(self, payload: dict[str, Any]) -> ClaudeAnalysis:
+        self.payloads.append(payload)
+        return self.result_factory(payload)
+
+
+def verified(payload: dict[str, Any]) -> ClaudeAnalysis:
+    assessments = [
+        {
+            "candidate_id": item["candidate_id"],
+            "symbol": item["symbol"],
+            "claude_rank": i,
+            "summary": "Plain-language explanation.",
+            "strengths": ["Volume confirmed."],
+            "weaknesses": ["Resistance nearby."],
+            "risks": ["Gap risk."],
+            "conflicting_signals": ["Momentum fading."],
+            "unsuitable_reasons": ["Stale signal."],
+            "confidence": "low",
+            "cited_numbers": [],
+        }
+        for i, item in enumerate(payload["candidates"], start=1)
+    ]
+    response = AnalysisResponse.model_validate(
+        {
+            "overview": "Overview text.",
+            "assessments": assessments,
+            "data_limitations": ["Synthetic data."],
+        }
+    )
+    return ClaudeAnalysis(
+        status="verified", model="fake", response=response, attempts=1, payload=payload
+    )
+
+
+def answers(*values: str) -> Callable[[str], str]:
+    queue = list(values)
+    return lambda _prompt: queue.pop(0)
+
+
+def test_candidates_with_claude_review(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeAnalyst(verified)
+    monkeypatch.setattr(app_module, "make_analyst", lambda _s: fake)
+    out: list[str] = []
+    handle_choice("2", load_settings({}), out.append, answers("y"))
+    text = "\n".join(out)
+    assert "TRADING CANDIDATES" in text
+    assert "CLAUDE ANALYSIS (subjective" in text
+    assert "Verified" in text and "Python rank 1" in text
+    assert "Why it may be unsuitable" in text and "Data limitations" in text
+    assert len(fake.payloads) == 1 and len(fake.payloads[0]["candidates"]) <= 5
+
+
+def test_claude_review_declined_makes_no_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeAnalyst(verified)
+    monkeypatch.setattr(app_module, "make_analyst", lambda _s: fake)
+    out: list[str] = []
+    handle_choice("2", load_settings({}), out.append, answers(""))
+    assert fake.payloads == []
+    assert "CLAUDE ANALYSIS" not in "\n".join(out)
+
+
+def test_claude_rejected_shows_python_results_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    def rejected(payload: dict[str, Any]) -> ClaudeAnalysis:
+        return ClaudeAnalysis(
+            status="rejected",
+            attempts=2,
+            payload=payload,
+            issues=("overview: number '37.5' does not appear",),
+        )
+
+    monkeypatch.setattr(app_module, "make_analyst", lambda _s: FakeAnalyst(rejected))
+    out: list[str] = []
+    handle_choice("3", load_settings({}), out.append, answers("delta", "yes"))
+    text = "\n".join(out)
+    assert "ANALYSIS: DELTA" in text
+    assert "Rejected after 2 attempts" in text and "37.5" in text
+    assert "Overview text." not in text
+
+
+def test_claude_not_configured_note() -> None:
+    out: list[str] = []
+    handle_choice("2", load_settings({}), out.append, answers())
+    assert "set ANTHROPIC_MODEL" in out[-1]
