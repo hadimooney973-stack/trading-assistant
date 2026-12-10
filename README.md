@@ -74,6 +74,15 @@ only Python's results are shown. Setup: sign in with `ant auth login` (or set
 `ANTHROPIC_API_KEY`) and set `ANTHROPIC_MODEL` in `.env`. Details:
 [docs/claude_integration.md](docs/claude_integration.md).
 
+## Risk management
+
+Position size is the smallest of four caps: risk per trade, exposure per stock,
+total exposure, and remaining daily-loss room (counting the open risk of
+existing positions). Trades are rejected at the daily loss limit, at the
+position limit, for symbols already held, below the minimum reward/risk, or
+when the size rounds to zero. All of it is computed in Python and shown before
+any order. Details: [docs/risk_management.md](docs/risk_management.md).
+
 ## Development
 
 ```bash

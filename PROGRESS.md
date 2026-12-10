@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 5 complete.** Next: Stage 6 (risk management),
+Current stage: **Stage 6 complete.** Next: Stage 7 (backtesting),
 started only after the user types `continue`. Stage 2B (IBKR) is deferred until
 the user says "start Stage 2B".
 
@@ -14,6 +14,7 @@ the user says "start Stage 2B".
 | 3 | Stage 3: Quantitative indicators | `stage-3` | 2026-12-10 | Done |
 | 4 | Stage 4: Pattern detection and strategy scoring | `stage-4` | 2026-12-10 | Done |
 | 5 | Stage 5: Claude integration | `stage-5` | 2026-12-10 | Done (live API not yet verified) |
+| 6 | Stage 6: Risk management | `stage-6` | 2026-12-10 | Done |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -98,7 +99,27 @@ the user says "start Stage 2B".
   responses pass the cross-check. Run `python scripts/check_claude_analysis.py`
   once credentials are configured.
 
+### Stage 6: Risk management (`stage-6`)
+
+**Verified (run in this environment):**
+- `pytest`: 224 passed (27 new). Hand-calculated sizing for each binding cap
+  (risk budget, per-stock exposure, total exposure, daily-loss room), tie
+  handling, flooring, costs in risk per share, open risk and the conservative
+  daily-loss room, and every hard rejection (daily limit, max positions,
+  already held, min reward/risk incl. the boundary, zero size, invalid levels).
+  500 randomized trades never exceed any limit. Sizing has no confidence input
+  (signature pinned). Portfolio exposure summary. New `.env` limits validated.
+- Fixed: symbols typed in menu 3 are normalized (`golf` -> `GOLF`) before
+  detection and risk checks; the scanner normalizes and reports invalid symbols.
+- Menus 2 (`Qty`) and 3 (full risk block) show every calculation; strict limits
+  show rejections. Ruff, Ruff format and strict mypy are clean.
+
+**Implemented but not verified:** none.
+
 ## Open issues / notes
+
+- Risk checks assume a flat account until IBKR (Stage 2B) or paper-order
+  tracking (Stage 8) supplies real positions and P&L.
 
 - Live Claude verification pending (see Stage 5).
 - Claude analyses are not yet persisted (SQLite storage in Stage 8).

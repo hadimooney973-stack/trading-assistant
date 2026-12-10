@@ -228,3 +228,9 @@ def test_analyze_symbol_notes_missing_intraday(tmp_path: Path) -> None:
     assert analysis.last_daily_close is not None
     assert any("intraday patterns skipped" in note for note in analysis.notes)
     assert all(c.pattern.timeframe is BarSize.DAY_1 for c in analysis.scored)
+
+
+def test_analyze_symbol_normalizes_symbol() -> None:
+    analysis = analyze_symbol(SyntheticDataProvider(), "golf")
+    assert analysis.symbol == "GOLF"
+    assert all(c.symbol == "GOLF" for c in analysis.scored)

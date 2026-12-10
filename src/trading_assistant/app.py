@@ -25,7 +25,7 @@ from trading_assistant.candidates import (
     result_key,
 )
 from trading_assistant.claude_analyst import ClaudeAnalysis, ClaudeAnalyst, build_payload
-from trading_assistant.config import ConfigError, DataSource, Settings, load_settings
+from trading_assistant.config import ConfigError, DataSource, RiskSettings, Settings, load_settings
 from trading_assistant.data_provider import (
     BarSize,
     DataError,
@@ -34,6 +34,12 @@ from trading_assistant.data_provider import (
 )
 from trading_assistant.indicators import compute_indicators, relative_volume_time_of_day
 from trading_assistant.logging_setup import configure_logging
+from trading_assistant.risk_management import (
+    AccountState,
+    TradeProposal,
+    TradeRiskAssessment,
+    assess_trade,
+)
 from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
 from trading_assistant.scoring import ScoredCandidate
 
@@ -315,8 +321,41 @@ def _signal_time(candidate: ScoredCandidate) -> str:
     return ts.strftime("%m-%d %H:%M")
 
 
-def _candidate_row(candidate: ScoredCandidate, age: int | None) -> list[str]:
+FLAT_ACCOUNT_NOTE = (
+    "Sizing assumes a flat account with ACCOUNT_EQUITY and no open positions or P&L today;\n"
+    "live positions arrive with IBKR (Stage 2B) and paper orders (Stage 8)."
+)
+
+
+def _assess(candidate: ScoredCandidate, limits: RiskSettings) -> TradeRiskAssessment:
+    return assess_trade(
+        TradeProposal.from_pattern(candidate.pattern), AccountState.flat(limits), limits
+    )
+
+
+def render_risk(r: TradeRiskAssessment, indent: str = "    ") -> list[str]:
+    """Every risk calculation for one trade, for display before any order."""
+    eq_note = "of equity"
+    status = "APPROVED" if r.approved else "REJECTED"
+    lines = [
+        f"{indent}Risk ({status}): {r.sized_quantity:,} shares, binding cap "
+        f"{r.binding_constraint} (caps: "
+        + ", ".join(f"{k} {v:,}" for k, v in r.size_caps.items())
+        + ")",
+        f"{indent}  Position value {r.position_value:,.2f} ({r.position_pct_of_equity:.2f}% "
+        f"{eq_note}) | risk/share {r.risk_per_share:,.2f} | risk budget {r.risk_budget:,.2f}",
+        f"{indent}  Max loss at stop {r.potential_loss:,.2f} "
+        f"({r.potential_loss_pct_of_equity:.2f}% {eq_note}) | potential profit at target "
+        f"{r.potential_profit:,.2f} | R/R {r.risk_reward:.2f} | daily-loss room "
+        f"{r.remaining_daily_loss:,.2f}",
+    ]
+    lines += [f"{indent}  [{'ok' if c.passed else 'FAIL'}] {c.name}: {c.detail}" for c in r.checks]
+    return lines
+
+
+def _candidate_row(candidate: ScoredCandidate, age: int | None, limits: RiskSettings) -> list[str]:
     p = candidate.pattern
+    risk = _assess(candidate, limits)
     return [
         str(candidate.rank or ""),
         p.symbol,
@@ -328,6 +367,7 @@ def _candidate_row(candidate: ScoredCandidate, age: int | None) -> list[str]:
         f"{p.stop_loss:,.2f}",
         f"{p.target:,.2f}",
         f"{candidate.effective_risk_reward:.2f}",
+        f"{risk.quantity:,}" if risk.approved else "rej",
         f"{candidate.total_score:.1f}",
     ]
 
@@ -342,18 +382,22 @@ CANDIDATE_HEADERS = [
     "Entry",
     "Stop",
     "Target",
-    "R/R",
+    "EffR/R",
+    "Qty",
     "Score",
 ]
 _CANDIDATE_FOOTER = (
-    "Ago = bars before the latest bar. R/R = reward/risk with the target capped at the nearest\n"
-    "overhead resistance. Score = weighted 0-100 heuristic (not a probability); spread and\n"
+    "Ago = bars before the latest bar. EffR/R = reward/risk with the target capped at the\n"
+    "nearest overhead resistance (a scoring input); the risk check uses the planned 2R target.\n"
+    "Score = weighted 0-100 heuristic (not a probability); spread and\n"
     "backtest history are excluded until IBKR (Stage 2B) and backtests (Stage 7) exist.\n"
-    "Nothing here is a recommendation to trade."
+    "Qty = shares allowed by the risk limits (rej = rejected; menu 3 shows why).\n"
+    + FLAT_ACCOUNT_NOTE
+    + "\nNothing here is a recommendation to trade."
 )
 
 
-def render_candidates(report: CandidateReport) -> str:
+def render_candidates(report: CandidateReport, limits: RiskSettings | None = None) -> str:
     """Format ranked candidates for the terminal."""
     eligible = len(report.scan.candidates)
     total = eligible + len(report.scan.rejected) + len(report.scan.errors)
@@ -363,9 +407,11 @@ def render_candidates(report: CandidateReport) -> str:
         f"{eligible}/{total} symbols passed the liquidity scan)",
         "",
     ]
+    limits = limits or RiskSettings()
     if report.candidates:
         rows = [
-            _candidate_row(c, report.bars_ago.get(result_key(c.pattern))) for c in report.candidates
+            _candidate_row(c, report.bars_ago.get(result_key(c.pattern)), limits)
+            for c in report.candidates
         ]
         lines.append(format_table(CANDIDATE_HEADERS, rows, left=frozenset({1, 2})))
     else:
@@ -476,7 +522,7 @@ def view_candidates(
     if not symbols:
         return "View Trading Candidates: the watchlist is empty."
     report = find_candidates(provider, symbols)
-    text = render_candidates(report)
+    text = render_candidates(report, settings.risk)
     if input_fn is None:
         return text
     if output is not None:
@@ -485,9 +531,12 @@ def view_candidates(
     return text + _ask_claude(settings, report.candidates, report.bars_ago, provider, input_fn)
 
 
-def render_analysis(analysis: SymbolAnalysis, config: CandidateConfig) -> str:
+def render_analysis(
+    analysis: SymbolAnalysis, config: CandidateConfig, limits: RiskSettings | None = None
+) -> str:
     """Format every recent setup for one symbol with its full score breakdown."""
     close = f"{analysis.last_daily_close:,.2f}" if analysis.last_daily_close is not None else "n/a"
+    limits = limits or RiskSettings()
     lines = ["", f"ANALYSIS: {analysis.symbol} (last daily close {close})"]
     lines += [f"Note: {note}" for note in analysis.notes]
     if not analysis.scored:
@@ -510,6 +559,7 @@ def render_analysis(analysis: SymbolAnalysis, config: CandidateConfig) -> str:
             "    Evidence:",
         ]
         lines += [f"      - {line}" for line in p.evidence]
+        lines += render_risk(_assess(c, limits))
         rows = [
             [
                 comp.name,
@@ -526,6 +576,7 @@ def render_analysis(analysis: SymbolAnalysis, config: CandidateConfig) -> str:
         lines += ["    " + line for line in table.splitlines()]
     lines += [
         "",
+        FLAT_ACCOUNT_NOTE,
         "Scores rank setups by transparent rules; they are not probabilities or advice.",
     ]
     return "\n".join(lines)
@@ -549,7 +600,7 @@ def analyze_stock(settings: Settings, input_fn: InputFn, output: OutputFn | None
         analysis = analyze_symbol(provider, symbol, config)
     except DataError as exc:
         return f"Analyze Individual Stock: {exc}"
-    text = render_analysis(analysis, config)
+    text = render_analysis(analysis, config, settings.risk)
     if output is not None:
         output(text)  # show the breakdown before asking about Claude
         text = ""

@@ -260,3 +260,33 @@ def test_claude_not_configured_note() -> None:
     out: list[str] = []
     handle_choice("2", load_settings({}), out.append, answers())
     assert "set ANTHROPIC_MODEL" in out[-1]
+
+
+# --- Stage 6: risk display ------------------------------------------------------
+
+
+def test_analysis_shows_every_risk_calculation() -> None:
+    out: list[str] = []
+    handle_choice("3", load_settings({}), out.append, answers("golf"))
+    text = "\n".join(out)
+    for fragment in (
+        "Risk (APPROVED)",
+        "binding cap",
+        "Position value",
+        "Max loss at stop",
+        "potential profit at target",
+        "[ok] daily_loss_limit",
+        "[ok] min_risk_reward",
+        "Sizing assumes a flat account",
+    ):
+        assert fragment in text
+
+
+def test_strict_limits_reject_in_table_and_analysis() -> None:
+    settings = load_settings({"MIN_RISK_REWARD": "3"})
+    table = view_candidates(settings)
+    assert "Qty" in table and " rej " in table
+    out: list[str] = []
+    handle_choice("3", settings, out.append, answers("golf"))
+    text = "\n".join(out)
+    assert "Risk (REJECTED)" in text and "[FAIL] min_risk_reward" in text

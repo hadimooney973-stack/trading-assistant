@@ -177,3 +177,11 @@ def test_scan_on_synthetic_data_end_to_end() -> None:
     assert rel_vols == sorted(rel_vols, reverse=True)
     # Reproducible: identical inputs give identical results.
     assert scan_watchlist(provider, provider.list_symbols()) == result
+
+
+def test_scan_normalizes_symbols_and_reports_invalid_ones() -> None:
+    bars = daily_frame([100] * 5 + [110], [1e6] * 5 + [3e6])
+    provider = FakeProvider({"AAA": bars})
+    result = scan_watchlist(provider, ["aaa", "../bad"], ScanCriteria(lookback_days=LOOKBACK))
+    assert [m.symbol for m in result.candidates] == ["AAA"]
+    assert "../bad" in result.errors

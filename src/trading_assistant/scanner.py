@@ -43,6 +43,7 @@ from trading_assistant.data_provider import (
     to_market_timestamp,
 )
 from trading_assistant.indicators import average_volume, pct_change, relative_volume
+from trading_assistant.symbols import InvalidSymbolError, normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +191,12 @@ def scan_watchlist(
     rejected: list[ScanMetrics] = []
     errors: dict[str, str] = {}
 
-    for symbol in symbols:
+    for raw_symbol in symbols:
+        try:
+            symbol = normalize_symbol(raw_symbol)
+        except InvalidSymbolError as exc:
+            errors[raw_symbol] = str(exc)
+            continue
         try:
             bars = provider.get_daily_bars(symbol, end=end)
             metrics = apply_filters(

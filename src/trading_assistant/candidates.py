@@ -23,7 +23,12 @@ from collections.abc import Iterable
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from trading_assistant.data_provider import BarSize, DataError, MarketDataProvider
+from trading_assistant.data_provider import (
+    BarSize,
+    DataError,
+    DataUnavailableError,
+    MarketDataProvider,
+)
 from trading_assistant.patterns import (
     PatternConfig,
     PatternResult,
@@ -38,6 +43,7 @@ from trading_assistant.scoring import (
     ScoringInput,
     rank_candidates,
 )
+from trading_assistant.symbols import InvalidSymbolError, normalize_symbol
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +128,10 @@ def analyze_symbol(
         DataError: If the symbol has no daily data.
     """
     cfg = config or CandidateConfig()
+    try:
+        symbol = normalize_symbol(symbol)
+    except InvalidSymbolError as exc:
+        raise DataUnavailableError(str(exc)) from None
     results, ages, notes, last_close = _recent_setups(provider, symbol, cfg)
     if avg_dollar_volume is None:
         try:

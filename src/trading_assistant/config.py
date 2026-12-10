@@ -123,6 +123,9 @@ class RiskSettings(BaseModel):
     max_open_positions: int = Field(default=3, ge=1, le=50)
     max_daily_loss_pct: float = Field(default=3.0, gt=0, le=100)
     max_position_exposure_pct: float = Field(default=20.0, gt=0, le=100)
+    #: Total market value of all positions; 100% means no leverage.
+    max_total_exposure_pct: float = Field(default=100.0, gt=0, le=100)
+    min_risk_reward: float = Field(default=1.5, gt=0, le=20)
 
 
 class Settings(BaseModel):
@@ -170,6 +173,8 @@ class Settings(BaseModel):
             "Max open positions": str(self.risk.max_open_positions),
             "Max daily loss (%)": f"{self.risk.max_daily_loss_pct:g}",
             "Max exposure per stock (%)": f"{self.risk.max_position_exposure_pct:g}",
+            "Max total exposure (%)": f"{self.risk.max_total_exposure_pct:g}",
+            "Min reward/risk": f"{self.risk.min_risk_reward:g}",
             "Database path": str(self.database_path),
             "Output directory": str(self.output_dir),
             "Log level": self.log_level,
@@ -225,6 +230,8 @@ _ENV_NAMES: dict[tuple[str, ...], str] = {
     ("risk", "max_open_positions"): "MAX_OPEN_POSITIONS",
     ("risk", "max_daily_loss_pct"): "MAX_DAILY_LOSS_PCT",
     ("risk", "max_position_exposure_pct"): "MAX_POSITION_EXPOSURE_PCT",
+    ("risk", "max_total_exposure_pct"): "MAX_TOTAL_EXPOSURE_PCT",
+    ("risk", "min_risk_reward"): "MIN_RISK_REWARD",
 }
 
 
@@ -278,6 +285,8 @@ def load_settings(
     _put(risk, "max_open_positions", env, "MAX_OPEN_POSITIONS")
     _put(risk, "max_daily_loss_pct", env, "MAX_DAILY_LOSS_PCT")
     _put(risk, "max_position_exposure_pct", env, "MAX_POSITION_EXPOSURE_PCT")
+    _put(risk, "max_total_exposure_pct", env, "MAX_TOTAL_EXPOSURE_PCT")
+    _put(risk, "min_risk_reward", env, "MIN_RISK_REWARD")
 
     data: dict[str, Any] = {"ibkr": ibkr, "anthropic": anthropic, "risk": risk}
     data_source = _get(env, "DATA_SOURCE")
