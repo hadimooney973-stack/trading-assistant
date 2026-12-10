@@ -190,3 +190,23 @@ def test_run_loop_handles_end_of_input() -> None:
     out: list[str] = []
     run(Settings(), input_fn=no_input, output=out.append)
     assert "PAPER TRADING ONLY" in out[0]
+
+
+# --- Stage 2A settings --------------------------------------------------------
+
+
+def test_watchlist_parsed_and_normalized() -> None:
+    settings = load_settings({"WATCHLIST": " aapl, msft  brk.b,AAPL "})
+    assert settings.watchlist == ("AAPL", "MSFT", "BRK.B")
+    assert load_settings({}).watchlist == ()
+
+
+def test_invalid_watchlist_rejected() -> None:
+    with pytest.raises(ConfigError, match="WATCHLIST"):
+        load_settings({"WATCHLIST": "AAPL,../etc"})
+
+
+def test_synthetic_seed() -> None:
+    assert load_settings({"SYNTHETIC_SEED": "123"}).synthetic_seed == 123
+    with pytest.raises(ConfigError, match="SYNTHETIC_SEED"):
+        load_settings({"SYNTHETIC_SEED": "abc"})

@@ -1,14 +1,16 @@
 # Progress
 
-Current stage: **Stage 1 complete.** Next: Stage 2A (market data layer), started
-only after the user types `continue`. Stage 2B (IBKR) is deferred until the user
-says "start Stage 2B".
+Current stage: **Stage 2A complete.** Next: Stage 3 (quantitative indicators),
+started only after the user types `continue`. Stage 2B (IBKR) is deferred until
+the user says "start Stage 2B".
 
 ## Completion log
 
 | # | Stage | Tag | Date | Status |
 |---|-------|-----|------|--------|
 | 1 | Stage 1: Project scaffold | `stage-1` | 2026-12-10 | Done |
+| 2 | Stage 2A: Market data layer | `stage-2a` | 2026-12-10 | Done |
+| – | Stage 2B: Interactive Brokers | – | – | Deferred |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -21,8 +23,31 @@ says "start Stage 2B".
 - Live ports 7496 and 4001 are refused at startup, even with the custom-port opt-in.
 - `scripts/scan_secrets.py` detects a planted fake key and a tracked `.env` (checked in a throwaway repo).
 
-**Implemented but not verified:** none. Nothing touches IBKR or Anthropic yet.
+**Implemented but not verified:** none.
 
-**Open issues / notes:**
+### Stage 2A: Market data layer (`stage-2a`)
+
+**Verified (run in this environment):**
+- `pytest`: 82 passed (57 new). Covers bar validation and cleaning (missing values,
+  duplicates, unsorted rows, OHLC violations, timezone conversion), synthetic
+  provider (reproducibility, session hours, daily data equal to aggregated
+  intraday), CSV provider (aliases, offsets, malformed files, mixed timezones,
+  watchlist, path-traversal symbols), factory (`ibkr` gives "not available yet"),
+  and the scanner (known-value metrics, inclusive filters, ranking ties, missing
+  data, and no look-ahead past `as_of`).
+- Ruff, Ruff format and strict mypy are clean.
+- Menu item 1 (Scan Markets) runs with `DATA_SOURCE=synthetic` and `csv`
+  (`data/sample`); the CSV results equal the synthetic results for the same symbols.
+
+**Implemented but not verified:** none. No IBKR code exists yet.
+
+## Open issues / notes
+
+- Scanner metrics (relative volume, % change, average volume) are computed
+  inside `scanner.py` for now. Stage 3 should route them through `indicators.py`
+  so there is one implementation of each formula.
+- Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
+- Bid-ask spread filtering and time-of-day-adjusted intraday relative volume
+  need live quotes (Stage 2B).
 - Logs go to stderr alongside the menu. Consider sending them to a `logs/` file in Stage 8.
 - README is a placeholder; the full version is due in Stage 9 (LICENSE and CI also in Stage 9).

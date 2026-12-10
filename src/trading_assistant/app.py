@@ -14,7 +14,9 @@ from dataclasses import dataclass
 
 from trading_assistant import __version__
 from trading_assistant.config import ConfigError, DataSource, Settings, load_settings
+from trading_assistant.data_provider import DataError, create_provider
 from trading_assistant.logging_setup import configure_logging
+from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +76,83 @@ def render_settings(settings: Settings) -> str:
     return "\n".join(lines)
 
 
+def format_table(headers: list[str], rows: list[list[str]]) -> str:
+    """Render a plain-text table with right-aligned columns."""
+    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+    line = "  ".join("-" * w for w in widths)
+    out = ["  ".join(h.rjust(w) for h, w in zip(headers, widths, strict=True)), line]
+    out += ["  ".join(c.rjust(w) for c, w in zip(row, widths, strict=True)) for row in rows]
+    return "\n".join(out)
+
+
+def _metrics_row(rank: int, m: ScanMetrics) -> list[str]:
+    return [
+        str(rank),
+        m.symbol,
+        m.bar_date.isoformat(),
+        f"{m.close:,.2f}",
+        f"{m.pct_change:+.2f}%",
+        f"{m.relative_volume:.2f}",
+        f"{m.volume:,.0f}",
+        f"{m.avg_volume:,.0f}",
+        f"{m.avg_dollar_volume / 1e6:,.1f}M",
+    ]
+
+
+def render_scan_result(result: ScanResult) -> str:
+    """Format a scan result for the terminal."""
+    c = result.criteria
+    lines = [
+        "",
+        f"SCAN RESULTS (source: {result.provider}, end-of-day daily bars)",
+        f"Filters: price {c.min_price:g}-{c.max_price:g}, avg volume >= "
+        f"{c.min_avg_volume:,.0f}, avg $ volume >= {c.min_avg_dollar_volume:,.0f}, "
+        f"rel volume >= {c.min_relative_volume:g}, |change| >= {c.min_abs_pct_change:g}%, "
+        f"lookback {c.lookback_days} days",
+        "",
+    ]
+    headers = [
+        "#",
+        "Symbol",
+        "Bar date",
+        "Close",
+        "Change",
+        "RelVol",
+        "Volume",
+        "AvgVol",
+        "Avg$Vol",
+    ]
+    if result.candidates:
+        rows = [_metrics_row(i, m) for i, m in enumerate(result.candidates, start=1)]
+        lines.append(f"Candidates ({len(result.candidates)}), ranked by relative volume:")
+        lines.append(format_table(headers, rows))
+    else:
+        lines.append("No symbols passed the filters.")
+    if result.rejected:
+        lines.append("")
+        lines.append(f"Rejected ({len(result.rejected)}):")
+        lines += [f"  {m.symbol}: {'; '.join(m.rejection_reasons)}" for m in result.rejected]
+    if result.errors:
+        lines.append("")
+        lines.append(f"Data errors ({len(result.errors)}):")
+        lines += [f"  {symbol}: {reason}" for symbol, reason in result.errors.items()]
+    lines.append("")
+    lines.append("Passing the scan is not a trade signal. Candidates still need analysis.")
+    return "\n".join(lines)
+
+
+def scan_markets(settings: Settings) -> str:
+    """Run a watchlist scan with default criteria and return the formatted report."""
+    try:
+        provider = create_provider(settings)
+        symbols = list(settings.watchlist) or provider.list_symbols()
+    except DataError as exc:
+        return f"Scan Markets: {exc}"
+    if not symbols:
+        return "Scan Markets: the watchlist is empty."
+    return render_scan_result(scan_watchlist(provider, symbols))
+
+
 def handle_choice(choice: str, settings: Settings, output: OutputFn) -> bool:
     """Run one menu action.
 
@@ -87,6 +166,9 @@ def handle_choice(choice: str, settings: Settings, output: OutputFn) -> bool:
     if item.key == QUIT_KEY:
         output("Goodbye.")
         return False
+    if item.key == "1":
+        output(scan_markets(settings))
+        return True
     if item.key == "11":
         output(render_settings(settings))
         return True

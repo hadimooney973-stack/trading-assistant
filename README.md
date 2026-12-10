@@ -29,6 +29,22 @@ python -m trading_assistant  # start the menu
 trading-assistant
 ```
 
+## Market data
+
+The app runs without a broker. Choose the source with `DATA_SOURCE` in `.env`:
+
+- `synthetic` (default): reproducible fake bars, no setup needed.
+- `csv`: your own files, `<SYMBOL>_1d.csv` / `<SYMBOL>_5min.csv` in `CSV_DATA_DIR`.
+  Synthetic sample files are bundled in `data/sample/`.
+- `ibkr`: Interactive Brokers paper account (Stage 2B, not available yet).
+
+```bash
+DATA_SOURCE=csv CSV_DATA_DIR=data/sample python -m trading_assistant
+```
+
+Formats, cleaning rules, the synthetic model and data limitations are in
+[docs/data.md](docs/data.md).
+
 ## Development
 
 ```bash

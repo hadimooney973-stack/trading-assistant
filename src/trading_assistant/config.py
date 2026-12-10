@@ -35,6 +35,8 @@ from pydantic import (
     model_validator,
 )
 
+from trading_assistant.symbols import InvalidSymbolError, parse_symbol_list
+
 #: Default paper-trading ports: TWS and IB Gateway.
 PAPER_PORTS: frozenset[int] = frozenset({7497, 4002})
 #: Default live-trading ports. Always refused.
@@ -125,7 +127,9 @@ class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     data_source: DataSource = DataSource.SYNTHETIC
-    csv_data_dir: Path = Path("data/csv")
+    csv_data_dir: Path = Path("data/sample")
+    watchlist: tuple[str, ...] = ()
+    synthetic_seed: int = 42
     ibkr: IBKRSettings = IBKRSettings()
     anthropic: AnthropicSettings = AnthropicSettings()
     risk: RiskSettings = RiskSettings()
@@ -146,6 +150,8 @@ class Settings(BaseModel):
         return {
             "Data source": self.data_source.value,
             "CSV data directory": str(self.csv_data_dir),
+            "Watchlist": ", ".join(self.watchlist) or "provider default",
+            "Synthetic seed": str(self.synthetic_seed),
             "IBKR host": self.ibkr.host,
             "IBKR port": str(self.ibkr.port),
             "IBKR client ID": str(self.ibkr.client_id),
@@ -198,6 +204,7 @@ def _put(target: dict[str, Any], key: str, env: Mapping[str, str], name: str) ->
 _ENV_NAMES: dict[tuple[str, ...], str] = {
     ("data_source",): "DATA_SOURCE",
     ("csv_data_dir",): "CSV_DATA_DIR",
+    ("synthetic_seed",): "SYNTHETIC_SEED",
     ("database_path",): "DATABASE_PATH",
     ("output_dir",): "OUTPUT_DIR",
     ("log_level",): "LOG_LEVEL",
@@ -271,6 +278,16 @@ def load_settings(
     if data_source is not None:
         data["data_source"] = data_source.lower()
     _put(data, "csv_data_dir", env, "CSV_DATA_DIR")
+    _put(data, "synthetic_seed", env, "SYNTHETIC_SEED")
+    watchlist = _get(env, "WATCHLIST")
+    if watchlist is not None:
+        try:
+            data["watchlist"] = parse_symbol_list(watchlist)
+        except InvalidSymbolError:
+            raise ConfigError(
+                "WATCHLIST must be comma-separated ticker symbols "
+                "(letters, digits, '.' or '-', up to 10 characters)"
+            ) from None
     _put(data, "database_path", env, "DATABASE_PATH")
     _put(data, "output_dir", env, "OUTPUT_DIR")
     _put(data, "log_level", env, "LOG_LEVEL")
