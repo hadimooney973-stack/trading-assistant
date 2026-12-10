@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 3 complete.** Next: Stage 4 (pattern detection and strategy scoring),
+Current stage: **Stage 4 complete.** Next: Stage 5 (Claude integration),
 started only after the user types `continue`. Stage 2B (IBKR) is deferred until
 the user says "start Stage 2B".
 
@@ -12,6 +12,7 @@ the user says "start Stage 2B".
 | 2 | Stage 2A: Market data layer | `stage-2a` | 2026-12-10 | Done |
 | – | Stage 2B: Interactive Brokers | – | – | Deferred |
 | 3 | Stage 3: Quantitative indicators | `stage-3` | 2026-12-10 | Done |
+| 4 | Stage 4: Pattern detection and strategy scoring | `stage-4` | 2026-12-10 | Done |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -57,7 +58,29 @@ the user says "start Stage 2B".
 
 **Implemented but not verified:** none.
 
+### Stage 4: Pattern detection and strategy scoring (`stage-4`)
+
+**Verified (run in this environment):**
+- `pytest`: 165 passed (49 new). Each of the six patterns has hand-built
+  positive and negative cases (volume requirement, freshness, deep retrace, heavy
+  flag volume, ORB cutoff and incomplete sessions, VWAP earliest time, bearish or
+  weak spike bars, stop too wide). The shared stop/target rules are checked on
+  every detection on synthetic daily and 5-minute data. Detections never use
+  future bars (truncation tests on daily and 5-minute data).
+- Scoring: curve interpolation and clamping, raw component values,
+  renormalization over available components, effective R/R capped at overhead
+  resistance, minimum backtest trades, monotonicity in relative volume,
+  deterministic ranking and tie-breaks, and the candidate pipeline end to end.
+- Menu 2 (ranked candidates) and 3 (single-stock breakdown) run on synthetic
+  and CSV data. Ruff, Ruff format and strict mypy are clean.
+
+**Implemented but not verified:** none.
+
 ## Open issues / notes
+
+- Scores are judgement-based heuristics; whether any pattern has an edge is
+  untested until Stage 7 backtests (historical-performance component pending).
+- Scored candidates are not yet persisted (SQLite storage in Stage 8).
 
 - Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
 - Bid-ask spread filtering and time-of-day-adjusted intraday relative volume

@@ -53,6 +53,16 @@ confirmed swing levels), historical volatility and momentum, all implemented
 in pandas/NumPy with look-ahead-safe trailing windows. Formulas:
 [docs/indicators.md](docs/indicators.md). Menu option 4 shows them for a symbol.
 
+## Patterns and scoring
+
+Six rule-based long setups (breakout, bull flag, opening range breakout, moving
+average crossover, volume spike, VWAP reclaim) with one shared, ATR-based
+stop/target rule. Setups are ranked by a transparent ten-component score in
+which every component's raw input, curve, weight and availability is stored and
+shown. Menu option 2 ranks candidates across the watchlist; option 3 shows the
+full breakdown for one symbol. Details:
+[docs/patterns_and_scoring.md](docs/patterns_and_scoring.md).
+
 ## Development
 
 ```bash

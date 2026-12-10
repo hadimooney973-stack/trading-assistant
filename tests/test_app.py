@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from trading_assistant.app import (
+    analyze_stock,
     format_table,
     handle_choice,
     indicator_report,
     scan_markets,
+    view_candidates,
     view_indicators,
 )
 from trading_assistant.config import load_settings
@@ -112,3 +114,47 @@ def test_menu_item_four_end_of_input() -> None:
 def test_format_table_left_alignment() -> None:
     table = format_table(["Name", "N"], [["ab", "1"], ["c", "22"]], left=frozenset({0}))
     assert table.splitlines()[2:] == ["ab     1", "c     22"]
+
+
+# --- Stage 4: candidates and single-stock analysis ------------------------------
+
+
+def test_view_candidates_table() -> None:
+    report = view_candidates(load_settings({}))
+    assert "TRADING CANDIDATES (source: synthetic" in report
+    assert "Score" in report and "R/R" in report
+    assert "not a probability" in report
+
+
+def test_view_candidates_unavailable_source() -> None:
+    assert "not available yet" in view_candidates(load_settings({"DATA_SOURCE": "ibkr"}))
+
+
+def test_analyze_stock_shows_breakdown() -> None:
+    out: list[str] = []
+    handle_choice("3", load_settings({}), out.append, lambda _p: "delta")
+    text = out[-1]
+    assert "ANALYSIS: DELTA" in text
+    assert "Evidence:" in text
+    for name in ("relative_volume", "risk_reward", "historical_performance"):
+        assert name in text
+    assert "unavailable: needs live quotes" in text
+
+
+def test_analyze_stock_unknown_symbol_and_eof() -> None:
+    settings = load_settings({"DATA_SOURCE": "csv", "CSV_DATA_DIR": str(SAMPLE_DIR)})
+    assert "no CSV file" in analyze_stock(settings, lambda _p: "ZULU")
+
+    def no_input(_prompt: str) -> str:
+        raise EOFError
+
+    assert "cancelled" in analyze_stock(settings, no_input)
+
+
+def test_analyze_stock_without_recent_setups(tmp_path: Path) -> None:
+    rows = "\n".join(f"2026-01-{day:02d},100,100.5,99.5,100,1000000" for day in range(1, 31))
+    (tmp_path / "FLAT_1d.csv").write_text("timestamp,open,high,low,close,volume\n" + rows)
+    settings = load_settings({"DATA_SOURCE": "csv", "CSV_DATA_DIR": str(tmp_path)})
+    text = analyze_stock(settings, lambda _p: "FLAT")
+    assert "No setups on the last" in text
+    assert "intraday patterns skipped" in text

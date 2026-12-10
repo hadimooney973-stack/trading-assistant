@@ -16,6 +16,14 @@ from dataclasses import dataclass
 import pandas as pd
 
 from trading_assistant import __version__
+from trading_assistant.candidates import (
+    CandidateConfig,
+    CandidateReport,
+    SymbolAnalysis,
+    analyze_symbol,
+    find_candidates,
+    result_key,
+)
 from trading_assistant.config import ConfigError, DataSource, Settings, load_settings
 from trading_assistant.data_provider import (
     BarSize,
@@ -26,6 +34,7 @@ from trading_assistant.data_provider import (
 from trading_assistant.indicators import compute_indicators, relative_volume_time_of_day
 from trading_assistant.logging_setup import configure_logging
 from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
+from trading_assistant.scoring import ScoredCandidate
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +62,8 @@ class MenuItem:
 
 MENU_ITEMS: tuple[MenuItem, ...] = (
     MenuItem("1", "Scan Markets", "Stage 2A"),
-    MenuItem("2", "View Trading Candidates", "Stage 8"),
-    MenuItem("3", "Analyze Individual Stock", "Stage 8"),
+    MenuItem("2", "View Trading Candidates", "Stage 4"),
+    MenuItem("3", "Analyze Individual Stock", "Stage 4"),
     MenuItem("4", "View Technical Indicators", "Stage 3"),
     MenuItem("5", "Run Backtests", "Stage 7"),
     MenuItem("6", "Compare Strategies", "Stage 7"),
@@ -288,6 +297,163 @@ def view_indicators(settings: Settings, input_fn: InputFn) -> str:
     return indicator_report(settings, symbol)
 
 
+_PATTERN_LABELS = {
+    "breakout": "Breakout",
+    "bull_flag": "Bull flag",
+    "opening_range_breakout": "Opening range brk",
+    "ma_crossover": "MA crossover",
+    "volume_spike": "Volume spike",
+    "vwap_reclaim": "VWAP reclaim",
+}
+
+
+def _signal_time(candidate: ScoredCandidate) -> str:
+    ts = pd.Timestamp(candidate.pattern.detected_at)
+    if candidate.pattern.timeframe is BarSize.DAY_1:
+        return ts.strftime("%Y-%m-%d")
+    return ts.strftime("%m-%d %H:%M")
+
+
+def _candidate_row(candidate: ScoredCandidate, age: int | None) -> list[str]:
+    p = candidate.pattern
+    return [
+        str(candidate.rank or ""),
+        p.symbol,
+        _PATTERN_LABELS.get(p.pattern.value, p.pattern.value),
+        p.timeframe.value,
+        _signal_time(candidate),
+        "" if age is None else str(age),
+        f"{p.entry:,.2f}",
+        f"{p.stop_loss:,.2f}",
+        f"{p.target:,.2f}",
+        f"{candidate.effective_risk_reward:.2f}",
+        f"{candidate.total_score:.1f}",
+    ]
+
+
+CANDIDATE_HEADERS = [
+    "#",
+    "Symbol",
+    "Pattern",
+    "TF",
+    "Signal bar",
+    "Ago",
+    "Entry",
+    "Stop",
+    "Target",
+    "R/R",
+    "Score",
+]
+_CANDIDATE_FOOTER = (
+    "Ago = bars before the latest bar. R/R = reward/risk with the target capped at the nearest\n"
+    "overhead resistance. Score = weighted 0-100 heuristic (not a probability); spread and\n"
+    "backtest history are excluded until IBKR (Stage 2B) and backtests (Stage 7) exist.\n"
+    "Claude explanations: Stage 5. Nothing here is a recommendation to trade."
+)
+
+
+def render_candidates(report: CandidateReport) -> str:
+    """Format ranked candidates for the terminal."""
+    eligible = len(report.scan.candidates)
+    total = eligible + len(report.scan.rejected) + len(report.scan.errors)
+    lines = [
+        "",
+        f"TRADING CANDIDATES (source: {report.scan.provider}; "
+        f"{eligible}/{total} symbols passed the liquidity scan)",
+        "",
+    ]
+    if report.candidates:
+        rows = [
+            _candidate_row(c, report.bars_ago.get(result_key(c.pattern))) for c in report.candidates
+        ]
+        lines.append(format_table(CANDIDATE_HEADERS, rows, left=frozenset({1, 2})))
+    else:
+        lines.append("No recent setups on the eligible symbols.")
+    for symbol, notes in report.notes.items():
+        lines += [f"Note ({symbol}): {note}" for note in notes]
+    lines += ["", _CANDIDATE_FOOTER]
+    return "\n".join(lines)
+
+
+def view_candidates(settings: Settings) -> str:
+    """Run the candidate pipeline over the watchlist."""
+    try:
+        provider = create_provider(settings)
+        symbols = list(settings.watchlist) or provider.list_symbols()
+    except DataError as exc:
+        return f"View Trading Candidates: {exc}"
+    if not symbols:
+        return "View Trading Candidates: the watchlist is empty."
+    return render_candidates(find_candidates(provider, symbols))
+
+
+def render_analysis(analysis: SymbolAnalysis, config: CandidateConfig) -> str:
+    """Format every recent setup for one symbol with its full score breakdown."""
+    close = f"{analysis.last_daily_close:,.2f}" if analysis.last_daily_close is not None else "n/a"
+    lines = ["", f"ANALYSIS: {analysis.symbol} (last daily close {close})"]
+    lines += [f"Note: {note}" for note in analysis.notes]
+    if not analysis.scored:
+        lines += [
+            "",
+            f"No setups on the last {config.daily_recent_bars} daily bars or the last "
+            f"{config.intraday_recent_bars} intraday bars.",
+        ]
+    for c in analysis.scored:
+        p = c.pattern
+        age = analysis.bars_ago.get(result_key(p))
+        lines += [
+            "",
+            f"[{c.rank}] {_PATTERN_LABELS.get(p.pattern.value, p.pattern.value)} "
+            f"({p.timeframe.value}, signal bar {_signal_time(c)}, "
+            f"{age} bar{'' if age == 1 else 's'} ago)  "
+            f"score {c.total_score:.1f}/100",
+            f"    Entry {p.entry:,.2f} | Stop {p.stop_loss:,.2f} | Target {p.target:,.2f} | "
+            f"R/R {p.risk_reward:.2f} (effective {c.effective_risk_reward:.2f})",
+            "    Evidence:",
+        ]
+        lines += [f"      - {line}" for line in p.evidence]
+        rows = [
+            [
+                comp.name,
+                "-" if comp.raw_value is None else f"{comp.raw_value:.3g}",
+                "-" if comp.score is None else f"{comp.score:.0f}",
+                f"{comp.weight:g}",
+                comp.explanation,
+            ]
+            for comp in c.components
+        ]
+        table = format_table(
+            ["Component", "Raw", "Score", "Weight", "Explanation"], rows, left=frozenset({0, 4})
+        )
+        lines += ["    " + line for line in table.splitlines()]
+    lines += [
+        "",
+        "Scores rank setups by transparent rules; they are not probabilities or advice.",
+    ]
+    return "\n".join(lines)
+
+
+def analyze_stock(settings: Settings, input_fn: InputFn) -> str:
+    """Ask for a symbol and show its recent setups with score breakdowns."""
+    try:
+        provider = create_provider(settings)
+        default = (list(settings.watchlist) or provider.list_symbols() or [""])[0]
+    except DataError as exc:
+        return f"Analyze Individual Stock: {exc}"
+    try:
+        symbol = input_fn(f"Symbol [{default}]: " if default else "Symbol: ").strip() or default
+    except EOFError:
+        return "Analyze Individual Stock: cancelled."
+    if not symbol:
+        return "Analyze Individual Stock: no symbol entered."
+    config = CandidateConfig()
+    try:
+        analysis = analyze_symbol(provider, symbol, config)
+    except DataError as exc:
+        return f"Analyze Individual Stock: {exc}"
+    return render_analysis(analysis, config)
+
+
 def handle_choice(
     choice: str, settings: Settings, output: OutputFn, input_fn: InputFn = input
 ) -> bool:
@@ -305,6 +471,12 @@ def handle_choice(
         return False
     if item.key == "1":
         output(scan_markets(settings))
+        return True
+    if item.key == "2":
+        output(view_candidates(settings))
+        return True
+    if item.key == "3":
+        output(analyze_stock(settings, input_fn))
         return True
     if item.key == "4":
         output(view_indicators(settings, input_fn))
