@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 6 complete.** Next: Stage 7 (backtesting),
+Current stage: **Stage 7 complete.** Next: Stage 8 (storage and interface),
 started only after the user types `continue`. Stage 2B (IBKR) is deferred until
 the user says "start Stage 2B".
 
@@ -15,6 +15,7 @@ the user says "start Stage 2B".
 | 4 | Stage 4: Pattern detection and strategy scoring | `stage-4` | 2026-12-10 | Done |
 | 5 | Stage 5: Claude integration | `stage-5` | 2026-12-10 | Done (live API not yet verified) |
 | 6 | Stage 6: Risk management | `stage-6` | 2026-12-10 | Done |
+| 7 | Stage 7: Backtesting and research | `stage-7` | 2026-12-10 | Done |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -116,7 +117,33 @@ the user says "start Stage 2B".
 
 **Implemented but not verified:** none.
 
+### Stage 7: Backtesting and research (`stage-7`)
+
+**Verified (run in this environment):**
+- `pytest`: 262 passed (38 new). Execution rules on hand-built bars with exact
+  expected fills: next-open entry with slippage, target (no slippage), stop
+  (with slippage), stop-first on ambiguous bars, gaps through stop/target, entry
+  gaps skipped, time exits, period-end exits, signals while in a position or on
+  the last bar, intraday session exits and cross-session skips. Sizing matches
+  the risk module; risk rejections are counted; no leverage; costs. Equity is
+  marked to market and ends at realized P&L. Metrics against hand-computed
+  values (win rate, expectancy and its SE, profit factor, drawdown, Sharpe and
+  Sortino formulas, undefined cases). Completed trades are unchanged by later
+  data. Research: ordered, non-overlapping split; parameter overrides and
+  invalid combinations; test period evaluated exactly once for the selected
+  combination; period runs never hold past the period end; warnings for
+  multiple testing, small test samples, selection bias and a non-positive best
+  validation result.
+- Backtest history now feeds the historical_performance scoring component.
+- Menus 5 and 6 run on synthetic data. Ruff, Ruff format and strict mypy are clean.
+
+**Implemented but not verified:** none.
+
 ## Open issues / notes
+
+- The test suite now takes about 25 s, mostly because menu tests compute
+  backtest history for scoring. Acceptable; caching could be added in Stage 8.
+- Backtest results are not yet persisted (Stage 8 storage).
 
 - Risk checks assume a flat account until IBKR (Stage 2B) or paper-order
   tracking (Stage 8) supplies real positions and P&L.

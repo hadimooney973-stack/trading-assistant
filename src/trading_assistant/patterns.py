@@ -143,6 +143,9 @@ class PatternConfig(BaseModel):
     stop_buffer_atr: float = Field(default=0.1, ge=0)
     min_stop_atr: float = Field(default=0.5, gt=0)
     max_stop_atr: float = Field(default=4.0, gt=0)
+    # Optional RSI entry filters (off by default), e.g. skip overbought entries.
+    min_entry_rsi: float | None = Field(default=None, ge=0, le=100)
+    max_entry_rsi: float | None = Field(default=None, ge=0, le=100)
     # Intraday relative volume is measured against the same time of day.
     time_of_day_sessions: int = Field(default=5, ge=1)
     # Breakout above resistance
@@ -175,6 +178,12 @@ class PatternConfig(BaseModel):
             raise ValueError("ma_fast must be shorter than ma_slow")
         if self.min_stop_atr > self.max_stop_atr:
             raise ValueError("min_stop_atr must not exceed max_stop_atr")
+        if (
+            self.min_entry_rsi is not None
+            and self.max_entry_rsi is not None
+            and self.min_entry_rsi > self.max_entry_rsi
+        ):
+            raise ValueError("min_entry_rsi must not exceed max_entry_rsi")
         return self
 
 
@@ -268,6 +277,11 @@ def _build_results(
         level = float(structural_stop.loc[timestamp])
         trig = float(trigger.loc[timestamp])
         if not all(math.isfinite(v) and v > 0 for v in (entry, atr_value, level, trig)):
+            continue
+        rsi_value = float(row["rsi"])
+        if config.max_entry_rsi is not None and not rsi_value <= config.max_entry_rsi:
+            continue
+        if config.min_entry_rsi is not None and not rsi_value >= config.min_entry_rsi:
             continue
         stop = min(
             level - config.stop_buffer_atr * atr_value, entry - config.min_stop_atr * atr_value

@@ -290,3 +290,52 @@ def test_strict_limits_reject_in_table_and_analysis() -> None:
     handle_choice("3", settings, out.append, answers("golf"))
     text = "\n".join(out)
     assert "Risk (REJECTED)" in text and "[FAIL] min_risk_reward" in text
+
+
+# --- Stage 7: backtests and comparison ------------------------------------------
+
+
+def test_menu_five_runs_a_backtest() -> None:
+    out: list[str] = []
+    handle_choice("5", load_settings({}), out.append, answers("1d", "ma_crossover"))
+    text = out[-1]
+    assert "BACKTEST: ma_crossover on 1d bars" in text
+    for metric in (
+        "Win rate",
+        "Expectancy (R per trade)",
+        "Profit factor",
+        "Max drawdown",
+        "Sharpe",
+        "Sortino",
+        "Total costs",
+        "Buy & hold",
+    ):
+        assert metric in text
+    assert "Exit reasons" in text and "do not predict future returns" in text
+
+
+def test_menu_five_rejects_bad_input() -> None:
+    out: list[str] = []
+    handle_choice("5", load_settings({}), out.append, answers("2h"))
+    assert "invalid timeframe" in out[-1]
+    handle_choice("5", load_settings({}), out.append, answers("1d", "vwap_reclaim"))
+    assert "invalid strategy" in out[-1]  # intraday-only strategy is not offered on 1d
+
+
+def test_menu_six_comparison_and_experiment() -> None:
+    out: list[str] = []
+    handle_choice("6", load_settings({}), out.append, answers("1", "1d"))
+    comparison = out[-1]
+    assert "STRATEGY COMPARISON (1d bars" in comparison
+    assert "Train R" in comparison and "Test R" in comparison
+    assert "vwap_reclaim" not in comparison
+    handle_choice("6", load_settings({}), out.append, answers("2", "1d", "breakout"))
+    experiment = out[-1]
+    assert "PARAMETER EXPERIMENT: breakout" in experiment
+    assert "multiple testing" in experiment and "Nothing has been applied" in experiment
+
+
+def test_analysis_uses_backtest_history() -> None:
+    out: list[str] = []
+    handle_choice("3", load_settings({}), out.append, answers("golf"))
+    assert "past data, not a forecast" in "\n".join(out)

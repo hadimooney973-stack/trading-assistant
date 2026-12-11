@@ -84,7 +84,9 @@ score, weight, availability and explanation) is stored on the
 
 - VWAP distance is unavailable on daily bars.
 - Spread is unavailable until live quotes (IBKR, Stage 2B).
-- Historical performance is unavailable until backtests (Stage 7) have at least 30 trades.
+- Historical performance comes from backtesting the pattern on the watchlist
+  (`candidates.strategy_history`); it is unavailable below 30 trades and is past,
+  in-sample performance, not a forecast.
 
 **Ranking** is by total score (descending), then effective R/R, then symbol, so
 it is deterministic.

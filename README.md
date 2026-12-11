@@ -83,6 +83,18 @@ position limit, for symbols already held, below the minimum reward/risk, or
 when the size rounds to zero. All of it is computed in Python and shown before
 any order. Details: [docs/risk_management.md](docs/risk_management.md).
 
+## Backtesting and research
+
+Each pattern can be backtested with next-bar-open entries, stop-first handling
+of ambiguous bars, commissions, slippage and fees, and the same risk-based
+sizing as the live tool. Metrics include win rate, expectancy (with standard
+error), profit factor, maximum drawdown, Sharpe and Sortino. Strategies are
+compared side by side and across chronological train/validation/test periods.
+Parameter experiments select on validation, evaluate the test period once,
+warn about multiple testing and small samples, and never change the live
+configuration. Menus 5 and 6. Methodology and limitations:
+[docs/backtesting.md](docs/backtesting.md).
+
 ## Development
 
 ```bash

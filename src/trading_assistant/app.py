@@ -10,12 +10,20 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import pandas as pd
 
 from trading_assistant import __version__
+from trading_assistant.backtesting import (
+    BacktestConfig,
+    BacktestMetrics,
+    BacktestResult,
+    compare_strategies,
+    run_backtest,
+    strategies_for,
+)
 from trading_assistant.candidates import (
     CandidateConfig,
     CandidateReport,
@@ -23,6 +31,7 @@ from trading_assistant.candidates import (
     analyze_symbol,
     find_candidates,
     result_key,
+    strategy_history,
 )
 from trading_assistant.claude_analyst import ClaudeAnalysis, ClaudeAnalyst, build_payload
 from trading_assistant.config import ConfigError, DataSource, RiskSettings, Settings, load_settings
@@ -34,6 +43,14 @@ from trading_assistant.data_provider import (
 )
 from trading_assistant.indicators import compute_indicators, relative_volume_time_of_day
 from trading_assistant.logging_setup import configure_logging
+from trading_assistant.patterns import PatternName
+from trading_assistant.research import (
+    DEFAULT_GRIDS,
+    ExperimentReport,
+    chronological_split,
+    parameter_experiment,
+    run_period,
+)
 from trading_assistant.risk_management import (
     AccountState,
     TradeProposal,
@@ -389,8 +406,8 @@ CANDIDATE_HEADERS = [
 _CANDIDATE_FOOTER = (
     "Ago = bars before the latest bar. EffR/R = reward/risk with the target capped at the\n"
     "nearest overhead resistance (a scoring input); the risk check uses the planned 2R target.\n"
-    "Score = weighted 0-100 heuristic (not a probability); spread and\n"
-    "backtest history are excluded until IBKR (Stage 2B) and backtests (Stage 7) exist.\n"
+    "Score = weighted 0-100 heuristic (not a probability); spread is excluded until IBKR\n"
+    "(Stage 2B); the backtest-history component is past, in-sample performance.\n"
     "Qty = shares allowed by the risk limits (rej = rejected; menu 3 shows why).\n"
     + FLAT_ACCOUNT_NOTE
     + "\nNothing here is a recommendation to trade."
@@ -597,7 +614,8 @@ def analyze_stock(settings: Settings, input_fn: InputFn, output: OutputFn | None
         return "Analyze Individual Stock: no symbol entered."
     config = CandidateConfig()
     try:
-        analysis = analyze_symbol(provider, symbol, config)
+        history = strategy_history(provider, list(settings.watchlist) or provider.list_symbols())
+        analysis = analyze_symbol(provider, symbol, config, historical=history)
     except DataError as exc:
         return f"Analyze Individual Stock: {exc}"
     text = render_analysis(analysis, config, settings.risk)
@@ -607,6 +625,307 @@ def analyze_stock(settings: Settings, input_fn: InputFn, output: OutputFn | None
     return text + _ask_claude(
         settings, analysis.scored, dict(analysis.bars_ago), provider, input_fn
     )
+
+
+BACKTEST_DISCLAIMER = (
+    "Past results on this data do not predict future returns. Synthetic or small samples\n"
+    "say nothing about real markets; see docs/backtesting.md for limitations."
+)
+
+
+def _num(value: float | None, fmt: str = "{:.2f}") -> str:
+    return "n/a" if value is None else fmt.format(value)
+
+
+def _ask(input_fn: InputFn, prompt: str, default: str) -> str | None:
+    try:
+        return input_fn(f"{prompt} [{default}]: ").strip() or default
+    except EOFError:
+        return None
+
+
+def _choose_timeframe(input_fn: InputFn) -> BarSize | None:
+    answer = _ask(input_fn, "Timeframe (1d or 5min)", "1d")
+    if answer is None:
+        return None
+    try:
+        timeframe = BarSize(answer.lower())
+    except ValueError:
+        return None
+    return timeframe if timeframe in (BarSize.DAY_1, BarSize.MIN_5) else None
+
+
+def _choose_strategy(input_fn: InputFn, timeframe: BarSize) -> PatternName | None:
+    options = strategies_for(timeframe)
+    listing = ", ".join(f"{i}={s.value}" for i, s in enumerate(options, start=1))
+    answer = _ask(input_fn, f"Strategy ({listing})", "1")
+    if answer is None:
+        return None
+    if answer.isdigit() and 1 <= int(answer) <= len(options):
+        return options[int(answer) - 1]
+    return next((s for s in options if s.value == answer), None)
+
+
+def render_metrics(m: BacktestMetrics) -> str:
+    """Two-column table of every metric."""
+    rows = [
+        ["Total trades", str(m.total_trades)],
+        ["Winners / losers", f"{m.winners} / {m.losers}"],
+        ["Win rate", _num(m.win_rate and m.win_rate * 100, "{:.1f}%")],
+        ["Average winner", _num(m.avg_winner, "{:,.2f}")],
+        ["Average loser", _num(m.avg_loser, "{:,.2f}")],
+        ["Average return per trade", _num(m.avg_return_pct, "{:+.3f}%")],
+        ["Expectancy ($ per trade)", _num(m.expectancy, "{:+,.2f}")],
+        [
+            "Expectancy (R per trade)",
+            _num(m.expectancy_r, "{:+.3f}")
+            + (f" +/- {m.expectancy_r_stderr:.3f} (1 SE)" if m.expectancy_r_stderr else ""),
+        ],
+        ["Profit factor", _num(m.profit_factor)],
+        ["Max drawdown", f"{m.max_drawdown_pct:.2f}%"],
+        ["Sharpe (annualized)", _num(m.sharpe)],
+        ["Sortino (annualized)", _num(m.sortino)],
+        ["Cumulative return", f"{m.cumulative_return_pct:+.2f}%"],
+        ["Net P&L", f"{m.net_pnl:+,.2f}"],
+        ["Total costs", f"{m.total_costs:,.2f}"],
+        ["Time in market", f"{m.exposure_pct:.1f}%"],
+        ["Average bars held", _num(m.avg_bars_held, "{:.1f}")],
+        ["Buy & hold (same symbols)", _num(m.buy_and_hold_return_pct, "{:+.2f}%")],
+    ]
+    return format_table(["Metric", "Value"], rows, left=frozenset({0, 1}))
+
+
+def render_backtest(result: BacktestResult) -> str:
+    """Format one backtest run."""
+    cfg = result.config
+    reasons: dict[str, int] = {}
+    for t in result.trades:
+        reasons[t.exit_reason] = reasons.get(t.exit_reason, 0) + 1
+    lines = [
+        "",
+        f"BACKTEST: {cfg.strategy.value} on {cfg.timeframe.value} bars, "
+        f"{len(result.symbols)} symbols, capital {cfg.starting_capital:,.0f} "
+        f"(equal sleeves), sizing {cfg.sizing.value}",
+        f"Costs: commission {cfg.costs.commission_per_share}/share (min "
+        f"{cfg.costs.min_commission}), slippage {cfg.costs.slippage_bps:g} bps, fees "
+        f"{cfg.costs.other_cost_bps:g} bps. Entry at next bar open; stop assumed first "
+        "when stop and target share a bar.",
+        "",
+        render_metrics(result.metrics),
+        "",
+        "Exit reasons: " + (", ".join(f"{k} {v}" for k, v in sorted(reasons.items())) or "none"),
+        "Skipped signals: "
+        + (", ".join(f"{k} {v}" for k, v in sorted(result.skipped.items())) or "none"),
+    ]
+    lines += [f"Data error ({s}): {e}" for s, e in result.errors.items()]
+    if result.trades:
+        rows = [
+            [
+                t.symbol,
+                pd.Timestamp(t.entry_time).strftime("%Y-%m-%d %H:%M"),
+                f"{t.entry_price:,.2f}",
+                f"{t.exit_price:,.2f}",
+                t.exit_reason,
+                str(t.quantity),
+                f"{t.net_pnl:+,.2f}",
+                f"{t.r_multiple:+.2f}",
+            ]
+            for t in result.trades[-5:]
+        ]
+        lines += [
+            "",
+            "Last 5 trades:",
+            format_table(
+                ["Symbol", "Entry time", "Entry", "Exit", "Reason", "Qty", "Net P&L", "R"],
+                rows,
+                left=frozenset({0, 4}),
+            ),
+        ]
+    lines += ["", BACKTEST_DISCLAIMER]
+    return "\n".join(lines)
+
+
+def _watchlist(settings: Settings) -> tuple[MarketDataProvider, list[str]]:
+    provider = create_provider(settings)
+    return provider, list(settings.watchlist) or provider.list_symbols()
+
+
+def run_backtests_menu(settings: Settings, input_fn: InputFn) -> str:
+    """Menu 5: backtest one strategy on the watchlist."""
+    try:
+        provider, symbols = _watchlist(settings)
+    except DataError as exc:
+        return f"Run Backtests: {exc}"
+    timeframe = _choose_timeframe(input_fn)
+    if timeframe is None:
+        return "Run Backtests: cancelled or invalid timeframe."
+    strategy = _choose_strategy(input_fn, timeframe)
+    if strategy is None:
+        return "Run Backtests: cancelled or invalid strategy."
+    config = BacktestConfig(
+        strategy=strategy,
+        timeframe=timeframe,
+        starting_capital=settings.risk.account_equity,
+        risk=settings.risk,
+    )
+    try:
+        result = run_backtest(provider, symbols, config)
+    except (DataError, ValueError) as exc:
+        return f"Run Backtests: {exc}"
+    return render_backtest(result)
+
+
+def render_comparison(
+    results: list[BacktestResult], by_period: Mapping[str, list[BacktestResult]]
+) -> str:
+    """Side-by-side strategy table, plus expectancy per chronological period."""
+    headers = [
+        "Strategy",
+        "Trades",
+        "Win%",
+        "Exp R",
+        "SE",
+        "PF",
+        "MaxDD%",
+        "Sharpe",
+        "Sortino",
+        "Return%",
+        "Costs",
+        "Train R",
+        "Valid R",
+        "Test R",
+    ]
+    rows = []
+    for i, r in enumerate(results):
+        m = r.metrics
+        period_r = [
+            _num(by_period[name][i].metrics.expectancy_r, "{:+.2f}")
+            + f" ({by_period[name][i].metrics.total_trades})"
+            for name in ("train", "validation", "test")
+        ]
+        rows.append(
+            [
+                r.config.strategy.value,
+                str(m.total_trades),
+                _num(m.win_rate and m.win_rate * 100, "{:.0f}"),
+                _num(m.expectancy_r, "{:+.3f}"),
+                _num(m.expectancy_r_stderr, "{:.3f}"),
+                _num(m.profit_factor),
+                f"{m.max_drawdown_pct:.2f}",
+                _num(m.sharpe),
+                _num(m.sortino),
+                f"{m.cumulative_return_pct:+.2f}",
+                f"{m.total_costs:,.0f}",
+                *period_r,
+            ]
+        )
+    cfg = results[0].config if results else None
+    title = (
+        f"STRATEGY COMPARISON ({cfg.timeframe.value} bars, identical costs and sizing)"
+        if cfg
+        else "STRATEGY COMPARISON"
+    )
+    return "\n".join(
+        [
+            "",
+            title,
+            format_table(headers, rows, left=frozenset({0})),
+            "",
+            "Exp R = mean R-multiple per trade; SE = its standard error. Train/Valid/Test R =",
+            "expectancy in each chronological period (trades in brackets). A strategy whose edge",
+            "does not persist across periods, or whose |Exp R| < 2 SE, shows no reliable edge.",
+            "",
+            BACKTEST_DISCLAIMER,
+        ]
+    )
+
+
+def render_experiment(report: ExperimentReport) -> str:
+    """Format a parameter experiment."""
+    lines = [
+        "",
+        f"PARAMETER EXPERIMENT: {report.strategy.value} (select on validation "
+        f"{report.selection_metric}, min {report.min_trades} trades per period)",
+        "Periods: " + ", ".join(f"{p.name} {p.start}..{p.end}" for p in report.periods),
+        f"Combinations: {report.combinations_tried} evaluated, "
+        f"{report.invalid_combinations} invalid skipped",
+        "",
+    ]
+    rows = [
+        [
+            ", ".join(f"{k.split('.')[-1]}={v}" for k, v in t.params.items()),
+            str(t.train.total_trades),
+            _num(t.train.expectancy_r, "{:+.3f}"),
+            str(t.validation.total_trades),
+            _num(t.validation.expectancy_r, "{:+.3f}"),
+            "yes" if t.eligible else "no",
+            "<-" if report.selected is not None and t.params == report.selected.params else "",
+        ]
+        for t in report.trials
+    ]
+    lines.append(
+        format_table(
+            ["Parameters", "Train n", "Train R", "Valid n", "Valid R", "Eligible", "Pick"],
+            rows,
+            left=frozenset({0, 6}),
+        )
+    )
+    if report.selected is not None and report.test is not None:
+        t = report.test
+        lines += [
+            "",
+            f"Selected: {report.selected.params}",
+            f"Test period (evaluated once): {t.total_trades} trades, expectancy "
+            f"{_num(t.expectancy_r, '{:+.3f}')}R (SE {_num(t.expectancy_r_stderr, '{:.3f}')}), "
+            f"PF {_num(t.profit_factor)}, return {t.cumulative_return_pct:+.2f}%",
+            f"Median validation {report.selection_metric} across eligible combinations: "
+            f"{_num(report.median_validation_score, '{:+.3f}')}",
+        ]
+    lines += ["", "Warnings:"] + [f"  - {w}" for w in report.warnings]
+    lines += ["", BACKTEST_DISCLAIMER]
+    return "\n".join(lines)
+
+
+def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
+    """Menu 6: compare all strategies, or run a parameter experiment for one."""
+    try:
+        provider, symbols = _watchlist(settings)
+    except DataError as exc:
+        return f"Compare Strategies: {exc}"
+    mode = _ask(input_fn, "1 = compare all strategies, 2 = parameter experiment", "1")
+    if mode not in {"1", "2"}:
+        return "Compare Strategies: cancelled or invalid choice."
+    timeframe = _choose_timeframe(input_fn)
+    if timeframe is None:
+        return "Compare Strategies: cancelled or invalid timeframe."
+    base = BacktestConfig(
+        strategy=strategies_for(timeframe)[0],
+        timeframe=timeframe,
+        starting_capital=settings.risk.account_equity,
+        risk=settings.risk,
+    )
+    try:
+        periods = chronological_split(provider.get_bars(symbols[0], timeframe).index)
+        if mode == "1":
+            results = compare_strategies(provider, symbols, base)
+            by_period: dict[str, list[BacktestResult]] = {
+                str(p.name): [run_period(provider, symbols, r.config, p) for r in results]
+                for p in periods
+            }
+            return render_comparison(results, by_period)
+        strategy = _choose_strategy(input_fn, timeframe)
+        if strategy is None:
+            return "Compare Strategies: cancelled or invalid strategy."
+        report = parameter_experiment(
+            provider,
+            symbols,
+            base.model_copy(update={"strategy": strategy}),
+            DEFAULT_GRIDS[strategy],
+            periods,
+        )
+        return render_experiment(report)
+    except (DataError, ValueError) as exc:
+        return f"Compare Strategies: {exc}"
 
 
 def handle_choice(
@@ -636,6 +955,12 @@ def handle_choice(
         result = analyze_stock(settings, input_fn, output)
         if result:
             output(result)
+        return True
+    if item.key == "5":
+        output(run_backtests_menu(settings, input_fn))
+        return True
+    if item.key == "6":
+        output(compare_strategies_menu(settings, input_fn))
         return True
     if item.key == "4":
         output(view_indicators(settings, input_fn))

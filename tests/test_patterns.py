@@ -360,3 +360,14 @@ def test_recent_results_and_bars_ago() -> None:
     assert all(bars_ago(r, bars) < window for r in recent)
     assert results[0] not in recent
     assert recent_results(results, bars, 0) == []
+
+
+def test_rsi_entry_filters() -> None:
+    bars = PROVIDER.get_daily_bars("ALPHA")
+    base = detect_patterns(bars, "ALPHA", BarSize.DAY_1)
+    capped = detect_patterns(bars, "ALPHA", BarSize.DAY_1, PatternConfig(max_entry_rsi=60))
+    floored = detect_patterns(bars, "ALPHA", BarSize.DAY_1, PatternConfig(min_entry_rsi=60))
+    assert capped == [r for r in base if r.indicators.get("rsi", 101) <= 60]
+    assert floored == [r for r in base if r.indicators.get("rsi", -1) >= 60]
+    with pytest.raises(ValidationError):
+        PatternConfig(min_entry_rsi=70, max_entry_rsi=30)

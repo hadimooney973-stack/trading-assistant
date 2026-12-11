@@ -10,7 +10,7 @@ components. Each component:
 
 The total is the weighted mean over the **available** components. A component
 whose input does not exist (no VWAP on daily bars, no bid-ask spread before
-IBKR, no backtest history before Stage 7) is marked unavailable and excluded,
+IBKR, fewer than 30 backtest trades) is marked unavailable and excluded,
 and the remaining weights are renormalized. Missing data is never replaced by
 a guessed value, and every component, available or not, is kept so the ranking
 can be audited.
@@ -104,7 +104,7 @@ class ScoringConfig(BaseModel):
 
 
 class HistoricalPerformance(BaseModel):
-    """Backtest summary for the pattern/timeframe (supplied from Stage 7)."""
+    """Backtest summary for the pattern/timeframe (from ``candidates.strategy_history``)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -315,7 +315,7 @@ def score_candidate(item: ScoringInput, config: ScoringConfig | None = None) -> 
             "historical_performance",
             hist_value,
             w.historical_performance,
-            f"backtest expectancy in R over {hist.trades} trades"
+            f"backtest expectancy in R over {hist.trades} trades (past data, not a forecast)"
             if hist_value is not None and hist is not None
             else f"unavailable: needs a backtest with >= {cfg.min_backtest_trades} trades",
         ),
