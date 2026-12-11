@@ -189,9 +189,13 @@ the user says "start Stage 2B".
   Ruff, Ruff format, mypy, pytest, secret scan with history). Local Ruff,
   format and strict mypy (src, tests, scripts) are clean; history secret scan passes.
 
-**Implemented but not verified locally:**
-- Python 3.11 compatibility (only 3.12 is installed here); the CI matrix runs
-  3.11 on push. See the commit's Actions run for the result.
+- GitHub Actions run for `stage-9`: both jobs (Python 3.11 and 3.12) passed
+  Ruff, format, mypy, pytest and the history secret scan, so Python 3.11
+  compatibility is verified in CI. A follow-up commit after the tag moved the
+  workflow to `actions/checkout@v7` and `actions/setup-python@v7`, because
+  GitHub flagged the Node 20 versions as deprecated.
+
+**Implemented but not verified:** none for this stage.
 
 ## Open issues / notes
 
