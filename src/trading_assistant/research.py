@@ -39,6 +39,7 @@ from trading_assistant.backtesting import (
     BacktestConfig,
     BacktestMetrics,
     BacktestResult,
+    Detections,
     run_backtest,
 )
 from trading_assistant.data_provider import MarketDataProvider
@@ -100,10 +101,14 @@ def run_period(
     symbols: Sequence[str],
     config: BacktestConfig,
     period: Period,
+    detections: Detections | None = None,
 ) -> BacktestResult:
-    """Backtest ``config`` restricted to one period."""
+    """Backtest ``config`` restricted to one period (optionally reusing detections)."""
     return run_backtest(
-        provider, symbols, config.model_copy(update={"start": period.start, "end": period.end})
+        provider,
+        symbols,
+        config.model_copy(update={"start": period.start, "end": period.end}),
+        detections,
     )
 
 

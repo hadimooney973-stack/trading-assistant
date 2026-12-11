@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 8 complete.** Next: Stage 9 (visualization and documentation),
+Current stage: **Stage 9 complete.** Next: Stage 10 (final integration and GitHub preparation),
 started only after the user types `continue`. Stage 2B (IBKR) is deferred until
 the user says "start Stage 2B".
 
@@ -17,6 +17,7 @@ the user says "start Stage 2B".
 | 6 | Stage 6: Risk management | `stage-6` | 2026-12-10 | Done |
 | 7 | Stage 7: Backtesting and research | `stage-7` | 2026-12-10 | Done |
 | 8 | Stage 8: Storage and interface | `stage-8` | 2026-12-10 | Done (broker path verified with a fake broker only) |
+| 9 | Stage 9: Visualization and documentation | `stage-9` | 2026-12-11 | Done |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -168,6 +169,30 @@ the user says "start Stage 2B".
 - Submission to a real broker. No broker implementation exists yet (Stage
   2B); the path is verified only with `FakeBroker` in tests.
 
+### Stage 9: Visualization and documentation (`stage-9`)
+
+**Verified (run in this environment):**
+- `pytest`: 339 passed (13 new). Charts are real PNGs (price/volume/RSI with
+  patterns, levels and trades; daily and intraday; equity and drawdown; strategy
+  comparison), drawdown values, empty-input errors, unique file names, no
+  `pyplot` global state; menus 3-6 save charts, and a chart failure does not
+  break a menu.
+- Charts inspected visually; fixed level-line visibility, unexplained volume
+  colors, overlapping trade counts, legend/data collisions and VWAP bridging
+  sessions. Palette validated with the data-viz palette checker (all hard checks
+  pass; the contrast warning is met with legends, direct labels and terminal tables).
+- Performance: `swing_levels` vectorized (proved identical on all synthetic
+  symbols, timeframes, strengths and with missing values; about 40x faster), and
+  pattern detections are reused across strategies and periods (tested identical).
+  The full suite went from 216 s to about 98 s on a loaded machine.
+- README rewritten; MIT LICENSE; GitHub Actions workflow (Python 3.11 and 3.12:
+  Ruff, Ruff format, mypy, pytest, secret scan with history). Local Ruff,
+  format and strict mypy (src, tests, scripts) are clean; history secret scan passes.
+
+**Implemented but not verified locally:**
+- Python 3.11 compatibility (only 3.12 is installed here); the CI matrix runs
+  3.11 on push. See the commit's Actions run for the result.
+
 ## Open issues / notes
 
 - Real paper-account verification and order submission await Stage 2B; until
@@ -176,8 +201,7 @@ the user says "start Stage 2B".
 - Bid-ask spread filtering and time-of-day-adjusted intraday relative volume
   need live quotes (Stage 2B).
 - Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
-- The test suite takes about 40 s, mostly because menu tests compute backtest
-  history for scoring. Acceptable for now; it could be cached.
-- README is a placeholder; the full version is due in Stage 9 (with LICENSE and CI).
+- The test suite takes 40-100 s depending on machine load; menu tests compute
+  backtest history for scoring.
 - Resolved: scanner metrics now come from `indicators.py` (Stage 3); logs go to
   `LOG_FILE` and the terminal shows warnings only (Stage 8).

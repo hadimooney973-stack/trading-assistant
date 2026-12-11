@@ -458,8 +458,47 @@ def compute_metrics(
 # --- Public API ---------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Detections:
+    """Bars and every pattern detection for a set of symbols, computed once.
+
+    Reused across strategies (and periods) that share the same timeframe and
+    ``PatternConfig``; :func:`run_backtest` ignores it if either differs.
+    """
+
+    timeframe: BarSize
+    patterns: PatternConfig
+    bars: dict[str, pd.DataFrame]
+    results: dict[str, list[PatternResult]]
+    errors: dict[str, str]
+
+
+def detect_all(
+    provider: MarketDataProvider,
+    symbols: Sequence[str],
+    timeframe: BarSize,
+    patterns: PatternConfig | None = None,
+) -> Detections:
+    """Load bars and detect every pattern once per symbol."""
+    cfg = patterns or PatternConfig()
+    bars: dict[str, pd.DataFrame] = {}
+    results: dict[str, list[PatternResult]] = {}
+    errors: dict[str, str] = {}
+    for symbol in dict.fromkeys(symbols):
+        try:
+            frame = provider.get_bars(symbol, timeframe)
+            bars[symbol] = frame
+            results[symbol] = detect_patterns(frame, symbol, timeframe, cfg)
+        except DataError as exc:
+            errors[symbol] = str(exc)
+    return Detections(timeframe, cfg, bars, results, errors)
+
+
 def run_backtest(
-    provider: MarketDataProvider, symbols: Sequence[str], config: BacktestConfig
+    provider: MarketDataProvider,
+    symbols: Sequence[str],
+    config: BacktestConfig,
+    detections: Detections | None = None,
 ) -> BacktestResult:
     """Backtest ``config.strategy`` on ``symbols`` with equal capital sleeves.
 
@@ -477,12 +516,23 @@ def run_backtest(
     sleeve_capital = config.starting_capital / len(symbols)
     runs: dict[str, _SleeveRun] = {}
     errors: dict[str, str] = {}
+    reuse = (
+        detections is not None
+        and detections.timeframe is config.timeframe
+        and detections.patterns == config.patterns
+    )
     for symbol in symbols:
         try:
-            bars = provider.get_bars(symbol, config.timeframe)
-            signals = detect_patterns(
-                bars, symbol, config.timeframe, config.patterns, [config.strategy]
-            )
+            if reuse and detections is not None and symbol in detections.bars:
+                bars = detections.bars[symbol]
+                signals = [r for r in detections.results[symbol] if r.pattern is config.strategy]
+            elif reuse and detections is not None and symbol in detections.errors:
+                raise DataError(detections.errors[symbol])
+            else:
+                bars = provider.get_bars(symbol, config.timeframe)
+                signals = detect_patterns(
+                    bars, symbol, config.timeframe, config.patterns, [config.strategy]
+                )
             runs[symbol] = _simulate_sleeve(bars, signals, symbol, sleeve_capital, config)
         except DataError as exc:
             errors[symbol] = str(exc)
@@ -545,6 +595,8 @@ def compare_strategies(
 ) -> list[BacktestResult]:
     """Run every applicable strategy with otherwise identical settings."""
     chosen = list(strategies) if strategies is not None else strategies_for(base.timeframe)
+    detections = detect_all(provider, symbols, base.timeframe, base.patterns)
     return [
-        run_backtest(provider, symbols, base.model_copy(update={"strategy": s})) for s in chosen
+        run_backtest(provider, symbols, base.model_copy(update={"strategy": s}), detections)
+        for s in chosen
     ]

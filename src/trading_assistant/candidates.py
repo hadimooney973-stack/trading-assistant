@@ -23,7 +23,12 @@ from collections.abc import Iterable, Mapping, Sequence
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from trading_assistant.backtesting import BacktestConfig, run_backtest, strategies_for
+from trading_assistant.backtesting import (
+    BacktestConfig,
+    detect_all,
+    run_backtest,
+    strategies_for,
+)
 from trading_assistant.data_provider import (
     BarSize,
     DataError,
@@ -105,13 +110,15 @@ def strategy_history(
     Strategies with no trades, or data that is unavailable, are left out.
     """
     out: dict[str, HistoricalPerformance] = {}
+    patterns = (base or BacktestConfig(strategy=strategies_for(BarSize.DAY_1)[0])).patterns
     for timeframe in timeframes:
+        detections = detect_all(provider, symbols, timeframe, patterns)
         for strategy in strategies_for(timeframe):
             config = (base or BacktestConfig(strategy=strategy)).model_copy(
                 update={"strategy": strategy, "timeframe": timeframe}
             )
             try:
-                result = run_backtest(provider, symbols, config)
+                result = run_backtest(provider, symbols, config, detections)
             except (DataError, ValueError) as exc:
                 logger.info("history_skipped strategy=%s reason=%s", strategy.value, exc)
                 continue

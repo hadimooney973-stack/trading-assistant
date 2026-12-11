@@ -24,6 +24,7 @@ from trading_assistant.backtesting import (
     _simulate_sleeve,
     compare_strategies,
     compute_metrics,
+    detect_all,
     max_drawdown_pct,
     run_backtest,
     sharpe_sortino,
@@ -37,7 +38,7 @@ from trading_assistant.data_provider import (
     SyntheticConfig,
     SyntheticDataProvider,
 )
-from trading_assistant.patterns import PatternName, PatternResult
+from trading_assistant.patterns import PatternConfig, PatternName, PatternResult
 from trading_assistant.research import (
     DEFAULT_GRIDS,
     Period,
@@ -395,9 +396,14 @@ def test_parameter_experiment_evaluates_test_only_once(monkeypatch: pytest.Monke
     calls: list[tuple[Any, Any]] = []
     real = run_backtest
 
-    def spy(provider: MarketDataProvider, symbols: Sequence[str], config: BacktestConfig) -> Any:
+    def spy(
+        provider: MarketDataProvider,
+        symbols: Sequence[str],
+        config: BacktestConfig,
+        detections: Any = None,
+    ) -> Any:
         calls.append((config.start, config.end))
-        return real(provider, symbols, config)
+        return real(provider, symbols, config, detections)
 
     monkeypatch.setattr("trading_assistant.research.run_backtest", spy)
     periods = chronological_split(PROVIDER.get_daily_bars("ALPHA").index)
@@ -484,3 +490,27 @@ def test_experiment_warns_when_best_validation_is_not_positive() -> None:
     assert report.selected is not None and report.selected.score is not None
     assert report.selected.score <= 0
     assert any("no combination showed an edge" in w for w in report.warnings)
+
+
+def test_reused_detections_give_identical_results() -> None:
+    symbols = [*SYMBOLS, "../bad"]
+    detections = detect_all(PROVIDER, symbols, BarSize.DAY_1)
+    assert "../bad" in detections.errors
+    for strategy in strategies_for(BarSize.DAY_1):
+        cfg = BacktestConfig(strategy=strategy)
+        fresh = run_backtest(PROVIDER, symbols, cfg)
+        reused = run_backtest(PROVIDER, symbols, cfg, detections)
+        assert reused.trades == fresh.trades
+        assert reused.metrics == fresh.metrics
+        assert reused.errors == fresh.errors
+
+
+def test_mismatched_detections_are_ignored() -> None:
+    detections = detect_all(PROVIDER, SYMBOLS, BarSize.DAY_1)
+    changed = BacktestConfig(strategy=PatternName.MA_CROSSOVER).model_copy(
+        update={"patterns": PatternConfig(ma_fast=5, ma_slow=50)}
+    )
+    assert (
+        run_backtest(PROVIDER, SYMBOLS, changed, detections).trades
+        == run_backtest(PROVIDER, SYMBOLS, changed).trades
+    )

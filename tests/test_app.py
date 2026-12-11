@@ -437,3 +437,31 @@ def test_logs_go_to_file_and_terminal_only_warns(tmp_path: Path) -> None:
     assert "hello_file" in log_file.read_text()
     console = [h for h in logging.getLogger().handlers if not isinstance(h, logging.FileHandler)]
     assert console and all(h.level == logging.WARNING for h in console)
+
+
+# --- Stage 9: charts from the menu ------------------------------------------------
+
+
+def test_menus_save_charts() -> None:
+    out = run_menu(
+        load_settings({}),
+        ("4", ("delta",)),
+        ("3", ("delta",)),
+        ("5", ("1d", "ma_crossover")),
+        ("6", ("1", "1d")),
+    )
+    text = "\n".join(out)
+    assert text.count("Chart saved:") >= 5
+    charts = list(Path("output/charts").glob("*.png"))  # relative to the test's temp dir
+    assert any(p.name.startswith("DELTA_1d_price_") for p in charts)
+    assert any(p.name.startswith("equity_ma_crossover_1d_") for p in charts)
+    assert any(p.name.startswith("strategy_comparison_1d_") for p in charts)
+
+
+def test_chart_failure_does_not_break_menu(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_args: object, **_kwargs: object) -> Path:
+        raise ValueError("no bars to plot")
+
+    monkeypatch.setattr(app_module, "plot_price_chart", boom)
+    out = run_menu(load_settings({}), ("4", ("delta",)))
+    assert "TECHNICAL INDICATORS" in out[-1] and "could not be created" in out[-1]

@@ -250,24 +250,21 @@ def swing_levels(bars: pd.DataFrame, strength: int = 3) -> pd.DataFrame:
     confirmation bar.
     """
     _check_window(strength, "strength")
-    size = 2 * strength + 1
+    k = strength
 
-    def is_pivot(values: pd.Series, find_max: bool) -> pd.Series:
-        def centre_is_extreme(window: np.ndarray) -> float:
-            centre = window[strength]
-            others = np.delete(window, strength)
-            if np.isnan(window).any():
-                return 0.0
-            return float(centre > others.max() if find_max else centre < others.min())
+    def confirmed(values: pd.Series, find_max: bool) -> pd.Series:
+        # At bar t the candidate pivot is bar t - k. It must strictly beat the k
+        # bars before it (t-2k .. t-k-1) and the k bars after it (t-k+1 .. t).
+        # Comparisons with NaN are False, so incomplete windows never confirm.
+        centre = values.shift(k)
+        before = values.shift(k + 1).rolling(k, min_periods=k)
+        after = values.rolling(k, min_periods=k)
+        if find_max:
+            return (centre > before.max()) & (centre > after.max())
+        return (centre < before.min()) & (centre < after.min())
 
-        flags = values.rolling(size, min_periods=size).apply(centre_is_extreme, raw=True)
-        return flags.fillna(0.0).astype(bool)
-
-    # flags[t] refers to the bar t - strength, and is known at t.
-    high_confirmed = is_pivot(bars["high"], find_max=True)
-    low_confirmed = is_pivot(bars["low"], find_max=False)
-    swing_high = bars["high"].shift(strength).where(high_confirmed).ffill()
-    swing_low = bars["low"].shift(strength).where(low_confirmed).ffill()
+    swing_high = bars["high"].shift(k).where(confirmed(bars["high"], True)).ffill()
+    swing_low = bars["low"].shift(k).where(confirmed(bars["low"], False)).ffill()
     return pd.DataFrame({"swing_high": swing_high, "swing_low": swing_low}, index=bars.index)
 
 

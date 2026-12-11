@@ -14,6 +14,7 @@ import math
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TypeVar
 
 import pandas as pd
@@ -24,6 +25,7 @@ from trading_assistant.backtesting import (
     BacktestMetrics,
     BacktestResult,
     compare_strategies,
+    detect_all,
     run_backtest,
     strategies_for,
 )
@@ -53,7 +55,7 @@ from trading_assistant.orders import (
     OrderStatus,
     is_paper_account,
 )
-from trading_assistant.patterns import PatternName
+from trading_assistant.patterns import PatternName, detect_patterns
 from trading_assistant.research import (
     DEFAULT_GRIDS,
     ExperimentReport,
@@ -71,6 +73,11 @@ from trading_assistant.risk_management import (
 from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
 from trading_assistant.scoring import ScoredCandidate
 from trading_assistant.storage import Storage
+from trading_assistant.visualization import (
+    plot_equity_curve,
+    plot_price_chart,
+    plot_strategy_comparison,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +228,19 @@ def make_broker(settings: Settings) -> Broker | None:
     return None
 
 
+def _chart_line(make: Callable[[], Path]) -> str:
+    """Create a chart; a plotting problem is logged and never breaks the menu."""
+    try:
+        return f"\nChart saved: {make()}"
+    except (ValueError, OSError, KeyError) as exc:
+        logger.warning("chart_failed reason=%s", exc)
+        return "\nChart could not be created (see the log file)."
+
+
+def _caveat(settings: Settings) -> str:
+    return "Synthetic data" if settings.data_source is DataSource.SYNTHETIC else ""
+
+
 def _safe_save(settings: Settings, action: Callable[[Storage], _T]) -> _T | None:
     """Run a storage action; a database problem is logged, never fatal to the menu."""
     try:
@@ -363,7 +383,21 @@ def view_indicators(settings: Settings, input_fn: InputFn) -> str:
 
     if not symbol:
         return "View Technical Indicators: no symbol entered."
-    return indicator_report(settings, symbol)
+    report = indicator_report(settings, symbol)
+    if report.startswith("View Technical Indicators:"):
+        return report
+
+    def chart() -> Path:
+        provider = create_provider(settings)
+        return plot_price_chart(
+            provider.get_daily_bars(symbol),
+            symbol.upper(),
+            BarSize.DAY_1,
+            settings.output_dir,
+            caveat=_caveat(settings),
+        )
+
+    return report + _chart_line(chart)
 
 
 _PATTERN_LABELS = {
@@ -678,6 +712,25 @@ def analyze_stock(settings: Settings, input_fn: InputFn, output: OutputFn | None
         settings, lambda st: st.save_candidates(analysis.scored, f"analysis:{analysis.symbol}")
     )
     text = render_analysis(analysis, config, settings.risk)
+
+    def chart() -> Path:
+        daily = provider.get_daily_bars(analysis.symbol)
+        all_daily = detect_patterns(daily, analysis.symbol, BarSize.DAY_1)
+        shown = [p for p in all_daily if pd.Timestamp(p.detected_at) >= daily.index[-160]]
+        top_daily = next(
+            (c.pattern for c in analysis.scored if c.pattern.timeframe is BarSize.DAY_1), None
+        )
+        return plot_price_chart(
+            daily,
+            analysis.symbol,
+            BarSize.DAY_1,
+            settings.output_dir,
+            patterns=shown,
+            levels=top_daily,
+            caveat=_caveat(settings),
+        )
+
+    text += _chart_line(chart)
     if output is not None:
         output(text)  # show the breakdown before asking about Claude
         text = ""
@@ -833,7 +886,22 @@ def run_backtests_menu(settings: Settings, input_fn: InputFn) -> str:
         return f"Run Backtests: {exc}"
     run_id = _safe_save(settings, lambda st: st.save_backtest(result))
     saved = f"\nSaved as backtest run #{run_id} (menu 7)." if run_id else ""
-    return render_backtest(result) + saved
+    charts = _chart_line(
+        lambda: plot_equity_curve(result, settings.output_dir, caveat=_caveat(settings))
+    )
+    traded = next((t.symbol for t in result.trades), None)
+    if traded is not None:
+        charts += _chart_line(
+            lambda: plot_price_chart(
+                provider.get_bars(traded, timeframe),
+                traded,
+                timeframe,
+                settings.output_dir,
+                trades=[t for t in result.trades if t.symbol == traded],
+                caveat=f"Backtest trades ({strategy.value})",
+            )
+        )
+    return render_backtest(result) + saved + charts
 
 
 def render_comparison(
@@ -969,8 +1037,11 @@ def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
         periods = chronological_split(provider.get_bars(symbols[0], timeframe).index)
         if mode == "1":
             results = compare_strategies(provider, symbols, base)
+            detections = detect_all(provider, symbols, timeframe, base.patterns)
             by_period: dict[str, list[BacktestResult]] = {
-                str(p.name): [run_period(provider, symbols, r.config, p) for r in results]
+                str(p.name): [
+                    run_period(provider, symbols, r.config, p, detections) for r in results
+                ]
                 for p in periods
             }
 
@@ -983,7 +1054,12 @@ def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
                 return len(results)
 
             _safe_save(settings, save_all)
-            return render_comparison(results, by_period)
+            chart = _chart_line(
+                lambda: plot_strategy_comparison(
+                    by_period, settings.output_dir, caveat=_caveat(settings)
+                )
+            )
+            return render_comparison(results, by_period) + chart
         strategy = _choose_strategy(input_fn, timeframe)
         if strategy is None:
             return "Compare Strategies: cancelled or invalid strategy."
