@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from fakes import FakeBroker
 from trading_assistant import app as app_module
 from trading_assistant.app import (
     analyze_stock,
@@ -19,7 +22,9 @@ from trading_assistant.app import (
     view_indicators,
 )
 from trading_assistant.claude_analyst import AnalysisResponse, ClaudeAnalysis
-from trading_assistant.config import load_settings
+from trading_assistant.config import Settings, load_settings
+from trading_assistant.logging_setup import configure_logging
+from trading_assistant.storage import Storage
 
 SAMPLE_DIR = Path(__file__).resolve().parents[1] / "data" / "sample"
 
@@ -339,3 +344,96 @@ def test_analysis_uses_backtest_history() -> None:
     out: list[str] = []
     handle_choice("3", load_settings({}), out.append, answers("golf"))
     assert "past data, not a forecast" in "\n".join(out)
+
+
+# --- Stage 8: storage, orders, history (mocked broker) -------------------------------
+
+
+def run_menu(settings: Settings, *steps: tuple[str, tuple[str, ...]]) -> list[str]:
+    """Run several menu actions in sequence, each with its own scripted answers."""
+    out: list[str] = []
+    for key, replies in steps:
+        handle_choice(key, settings, out.append, answers(*replies))
+    return out
+
+
+def test_full_paper_order_flow_with_fake_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = FakeBroker()
+    monkeypatch.setattr(app_module, "make_broker", lambda _s: broker)
+    settings = load_settings({"IBKR_ENABLE_ORDERS": "true"})
+    out = run_menu(settings, ("2", ()), ("9", ("1", "YES")), ("10", ("1",)), ("8", ()))
+    text = "\n".join(out)
+    assert "Saved as scan #1" in text
+    assert "ORDER PREVIEW" in text and "Estimated maximum loss" in text
+    assert "Order #1: submitted" in text
+    assert len(broker.placed) == 1
+    assert "PAPER ORDERS" in text and "DU1234567" in text
+    assert "draft created" in text and "submitted" in text  # event history
+    assert "PAPER ACCOUNT DU1234567 (verified paper" in text
+    assert "Order entry: ENABLED" in text
+
+
+def test_order_not_confirmed_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = FakeBroker()
+    monkeypatch.setattr(app_module, "make_broker", lambda _s: broker)
+    settings = load_settings({"IBKR_ENABLE_ORDERS": "true"})
+    out = run_menu(settings, ("2", ()), ("9", ("1", "yes")))
+    assert "Order #1: draft: not confirmed" in out[-1]
+    assert broker.placed == []
+
+
+def test_without_broker_draft_is_saved_but_not_submitted() -> None:
+    out = run_menu(load_settings({}), ("2", ()), ("9", ("1",)), ("10", ("",)))
+    text = "\n".join(out)
+    assert "Saved as draft order #1" in text
+    assert "Not submitted: order entry is disabled" in text and "IBKR not connected" in text
+    assert "draft" in out[-1]
+
+
+def test_live_account_blocks_submission_and_account_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = FakeBroker(account_ids=["U12345"])
+    monkeypatch.setattr(app_module, "make_broker", lambda _s: broker)
+    settings = load_settings({"IBKR_ENABLE_ORDERS": "true"})
+    out = run_menu(settings, ("2", ()), ("9", ("1",)), ("8", ()))
+    assert "not a paper account" in out[-2] and broker.placed == []
+    assert "is not a paper account" in out[-1]
+
+
+def test_draft_order_edge_cases() -> None:
+    assert "no stored candidates" in run_menu(load_settings({}), ("9", ()))[-1]
+    strict = load_settings({"MIN_RISK_REWARD": "3"})
+    out = run_menu(strict, ("2", ()), ("9", ("1",)))
+    assert "Not drafted" in out[-1] and "[FAIL] min_risk_reward" in out[-1]
+    assert "cancelled" in run_menu(load_settings({}), ("2", ()), ("9", ("99",)))[-1]
+
+
+def test_backtest_is_stored_and_listed() -> None:
+    out = run_menu(load_settings({}), ("5", ("1d", "ma_crossover")), ("7", ("1",)))
+    assert "Saved as backtest run #1" in out[0]
+    assert "STORED BACKTESTS" in out[-1] and "ma_crossover" in out[-1]
+    assert "Run #1: last" in out[-1]
+
+
+def test_empty_history_views() -> None:
+    assert "no stored backtests" in run_menu(load_settings({}), ("7", ()))[-1]
+    assert "no orders yet" in run_menu(load_settings({}), ("10", ()))[-1]
+
+
+def test_storage_failure_does_not_break_the_menu(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_settings: Settings) -> Storage:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(app_module, "make_storage", broken)
+    out = run_menu(load_settings({}), ("1", ()))
+    assert "SCAN RESULTS" in out[-1] and "Saved as scan" not in out[-1]
+
+
+def test_logs_go_to_file_and_terminal_only_warns(tmp_path: Path) -> None:
+    log_file = tmp_path / "logs" / "app.log"
+    configure_logging("INFO", log_file)
+    logging.getLogger("trading_assistant.test").info("hello_file")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    assert "hello_file" in log_file.read_text()
+    console = [h for h in logging.getLogger().handlers if not isinstance(h, logging.FileHandler)]
+    assert console and all(h.level == logging.WARNING for h in console)

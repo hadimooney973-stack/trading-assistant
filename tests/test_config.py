@@ -161,11 +161,10 @@ def test_quit_and_invalid_choice() -> None:
     assert "Invalid choice" in out[-1]
 
 
-def test_broker_items_report_ibkr_not_connected() -> None:
+def test_account_item_reports_ibkr_not_connected() -> None:
     out: list[str] = []
-    for key in ("8", "9"):
-        assert handle_choice(key, Settings(), out.append) is True
-    assert all("IBKR not connected" in line for line in out)
+    assert handle_choice("8", Settings(), out.append) is True
+    assert "IBKR not connected" in out[-1]
 
 
 def test_settings_view_masks_secret() -> None:

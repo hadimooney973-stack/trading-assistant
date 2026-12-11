@@ -8,10 +8,13 @@ same core modules later.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any, TypeVar
 
 import pandas as pd
 
@@ -43,6 +46,13 @@ from trading_assistant.data_provider import (
 )
 from trading_assistant.indicators import compute_indicators, relative_volume_time_of_day
 from trading_assistant.logging_setup import configure_logging
+from trading_assistant.orders import (
+    Broker,
+    BrokerOrderIds,
+    OrderManager,
+    OrderStatus,
+    is_paper_account,
+)
 from trading_assistant.patterns import PatternName
 from trading_assistant.research import (
     DEFAULT_GRIDS,
@@ -56,9 +66,11 @@ from trading_assistant.risk_management import (
     TradeProposal,
     TradeRiskAssessment,
     assess_trade,
+    portfolio_exposure,
 )
 from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
 from trading_assistant.scoring import ScoredCandidate
+from trading_assistant.storage import Storage
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +104,7 @@ MENU_ITEMS: tuple[MenuItem, ...] = (
     MenuItem("5", "Run Backtests", "Stage 7"),
     MenuItem("6", "Compare Strategies", "Stage 7"),
     MenuItem("7", "View Strategy Performance", "Stage 8"),
-    MenuItem("8", "View Paper Trading Account", "Stage 2B", needs_broker=True),
+    MenuItem("8", "View Paper Trading Account", "Stage 8", needs_broker=True),
     MenuItem("9", "Draft Paper Order", "Stage 8", needs_broker=True),
     MenuItem("10", "View Trade History", "Stage 8"),
     MenuItem("11", "Settings", "Stage 1"),
@@ -192,6 +204,36 @@ def render_scan_result(result: ScanResult) -> str:
     return "\n".join(lines)
 
 
+_T = TypeVar("_T")
+
+
+def make_storage(settings: Settings) -> Storage:
+    """Open the SQLite database (tests may replace this)."""
+    return Storage(settings.database_path)
+
+
+def make_broker(settings: Settings) -> Broker | None:
+    """The connected paper broker, or ``None``.
+
+    Interactive Brokers support arrives in Stage 2B; until then there is no
+    broker, so orders can be drafted and saved but never submitted.
+    """
+    return None
+
+
+def _safe_save(settings: Settings, action: Callable[[Storage], _T]) -> _T | None:
+    """Run a storage action; a database problem is logged, never fatal to the menu."""
+    try:
+        storage = make_storage(settings)
+        try:
+            return action(storage)
+        finally:
+            storage.close()
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("storage_failed reason=%s", type(exc).__name__)
+        return None
+
+
 def scan_markets(settings: Settings) -> str:
     """Run a watchlist scan with default criteria and return the formatted report."""
     try:
@@ -201,7 +243,10 @@ def scan_markets(settings: Settings) -> str:
         return f"Scan Markets: {exc}"
     if not symbols:
         return "Scan Markets: the watchlist is empty."
-    return render_scan_result(scan_watchlist(provider, symbols))
+    result = scan_watchlist(provider, symbols)
+    scan_id = _safe_save(settings, lambda st: st.save_scan(result))
+    saved = f"\nSaved as scan #{scan_id}." if scan_id else ""
+    return render_scan_result(result) + saved
 
 
 def _fmt(value: object, kind: str = "price") -> str:
@@ -500,6 +545,7 @@ def _ask_claude(
     bars_ago: dict[str, int],
     provider: MarketDataProvider,
     input_fn: InputFn,
+    scan_id: int | None = None,
 ) -> str:
     """Offer a Claude review of the top candidates; it costs API credits, so default No."""
     if not candidates:
@@ -520,7 +566,9 @@ def _ask_claude(
     payload = build_payload(
         top, data_source=settings.data_source.value, bars_ago=bars_ago, provider=provider
     )
-    return render_claude_analysis(analyst.analyze(payload), top)
+    analysis = analyst.analyze(payload)
+    _safe_save(settings, lambda st: st.save_claude_analysis(analysis, scan_id))
+    return render_claude_analysis(analysis, top)
 
 
 def view_candidates(
@@ -539,13 +587,21 @@ def view_candidates(
     if not symbols:
         return "View Trading Candidates: the watchlist is empty."
     report = find_candidates(provider, symbols)
+    saved = _safe_save(settings, lambda st: st.save_candidate_report(report))
+    scan_id = saved[0] if saved else None
     text = render_candidates(report, settings.risk)
+    if saved:
+        text += (
+            f"\nSaved as scan #{saved[0]} with {len(saved[1])} candidates (menu 9 drafts orders)."
+        )
     if input_fn is None:
         return text
     if output is not None:
         output(text)
         text = ""
-    return text + _ask_claude(settings, report.candidates, report.bars_ago, provider, input_fn)
+    return text + _ask_claude(
+        settings, report.candidates, report.bars_ago, provider, input_fn, scan_id
+    )
 
 
 def render_analysis(
@@ -618,6 +674,9 @@ def analyze_stock(settings: Settings, input_fn: InputFn, output: OutputFn | None
         analysis = analyze_symbol(provider, symbol, config, historical=history)
     except DataError as exc:
         return f"Analyze Individual Stock: {exc}"
+    _safe_save(
+        settings, lambda st: st.save_candidates(analysis.scored, f"analysis:{analysis.symbol}")
+    )
     text = render_analysis(analysis, config, settings.risk)
     if output is not None:
         output(text)  # show the breakdown before asking about Claude
@@ -772,7 +831,9 @@ def run_backtests_menu(settings: Settings, input_fn: InputFn) -> str:
         result = run_backtest(provider, symbols, config)
     except (DataError, ValueError) as exc:
         return f"Run Backtests: {exc}"
-    return render_backtest(result)
+    run_id = _safe_save(settings, lambda st: st.save_backtest(result))
+    saved = f"\nSaved as backtest run #{run_id} (menu 7)." if run_id else ""
+    return render_backtest(result) + saved
 
 
 def render_comparison(
@@ -912,6 +973,16 @@ def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
                 str(p.name): [run_period(provider, symbols, r.config, p) for r in results]
                 for p in periods
             }
+
+            def save_all(st: Storage) -> int:
+                for r in results:
+                    st.save_backtest(r, "comparison:full")
+                for name, runs in by_period.items():
+                    for r in runs:
+                        st.save_backtest(r, f"comparison:{name}")
+                return len(results)
+
+            _safe_save(settings, save_all)
             return render_comparison(results, by_period)
         strategy = _choose_strategy(input_fn, timeframe)
         if strategy is None:
@@ -923,9 +994,291 @@ def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
             DEFAULT_GRIDS[strategy],
             periods,
         )
-        return render_experiment(report)
+        experiment_id = _safe_save(settings, lambda st: st.save_experiment(report))
+        saved = f"\nSaved as experiment #{experiment_id}." if experiment_id else ""
+        return render_experiment(report) + saved
     except (DataError, ValueError) as exc:
         return f"Compare Strategies: {exc}"
+
+
+def view_strategy_performance(settings: Settings, input_fn: InputFn) -> str:
+    """Menu 7: stored backtest runs, comparable side by side."""
+    runs = _safe_save(settings, lambda st: st.list_backtests(limit=30))
+    if runs is None:
+        return "View Strategy Performance: the database could not be opened."
+    if not runs:
+        return "View Strategy Performance: no stored backtests yet. Run menu 5 or 6 first."
+    rows = [
+        [
+            str(r["id"]),
+            r["created_at"][:16].replace("T", " "),
+            r["strategy"],
+            r["timeframe"],
+            r["label"] or "-",
+            f"{r['period_start'] or 'all'}..{r['period_end'] or ''}".rstrip("."),
+            str(r["total_trades"]),
+            _num(r["expectancy_r"], "{:+.3f}"),
+            _num(r["sharpe"]),
+            f"{r['max_drawdown_pct']:.2f}",
+            f"{r['cumulative_return_pct']:+.2f}",
+        ]
+        for r in runs
+    ]
+    lines = [
+        "",
+        "STORED BACKTESTS (newest first)",
+        format_table(
+            [
+                "Run",
+                "Saved (UTC)",
+                "Strategy",
+                "TF",
+                "Label",
+                "Period",
+                "Trades",
+                "Exp R",
+                "Sharpe",
+                "MaxDD%",
+                "Return%",
+            ],
+            rows,
+            left=frozenset({2, 4, 5}),
+        ),
+    ]
+    answer = _ask(input_fn, "Run number for its trades (Enter to skip)", "skip")
+    if answer and answer.isdigit():
+        trades = _safe_save(settings, lambda st: st.backtest_trades(int(answer))) or []
+        if not trades:
+            lines.append(f"No trades stored for run #{answer}.")
+        else:
+            trade_rows = [
+                [
+                    t["symbol"],
+                    t["entry_time"][:16],
+                    t["exit_time"][:16],
+                    f"{t['net_pnl']:+,.2f}",
+                    f"{t['r_multiple']:+.2f}",
+                ]
+                for t in trades[-20:]
+            ]
+            lines += [
+                "",
+                f"Run #{answer}: last {len(trade_rows)} of {len(trades)} trades",
+                format_table(
+                    ["Symbol", "Entry", "Exit", "Net P&L", "R"], trade_rows, left=frozenset({0})
+                ),
+            ]
+    lines += ["", BACKTEST_DISCLAIMER]
+    return "\n".join(lines)
+
+
+def view_account(settings: Settings) -> str:
+    """Menu 8: the paper account (requires IBKR) and locally stored orders."""
+    orders = _safe_save(settings, lambda st: st.list_orders(limit=500)) or []
+    drafts = sum(1 for o in orders if o["status"] == OrderStatus.DRAFT.value)
+    local = f"Local records: {len(orders)} orders ({drafts} drafts never submitted)."
+    broker = make_broker(settings)
+    if broker is None or not broker.is_connected():
+        return (
+            "View Paper Trading Account: IBKR not connected. Broker features arrive in "
+            f"Stage 2B (paper accounts only).\n{local}"
+        )
+    account_id = broker.account_id()
+    if not is_paper_account(account_id):
+        return (
+            f"View Paper Trading Account: connected account {account_id} is not a paper "
+            "account (DU...). Order execution is refused."
+        )
+    snapshot = broker.account_snapshot()
+    exposure = portfolio_exposure(snapshot.to_account_state(), settings.risk)
+    rows = [
+        [
+            p.symbol,
+            f"{p.quantity:,}",
+            f"{p.entry_price:,.2f}",
+            f"{p.stop_loss:,.2f}",
+            f"{p.market_value:,.2f}",
+            f"{p.open_risk:,.2f}",
+        ]
+        for p in snapshot.positions
+    ]
+    lines = [
+        "",
+        f"PAPER ACCOUNT {account_id} (verified paper: DU...) via {broker.name}",
+        f"Equity {exposure.equity:,.2f} | exposure {exposure.total_exposure:,.2f} "
+        f"({exposure.total_exposure_pct:.1f}%) | open risk {exposure.open_risk:,.2f} "
+        f"({exposure.open_risk_pct:.2f}%)",
+        f"Today's P&L {exposure.daily_pnl:+,.2f} ({exposure.daily_pnl_pct:+.2f}%) | "
+        f"daily-loss room {exposure.remaining_daily_loss:,.2f}",
+        f"Order entry: {'ENABLED' if settings.ibkr.enable_orders else 'disabled (read-only)'}",
+    ]
+    if rows:
+        lines.append(
+            format_table(
+                ["Symbol", "Qty", "Entry", "Stop", "Value", "Open risk"], rows, left=frozenset({0})
+            )
+        )
+    else:
+        lines.append("No open positions.")
+    lines.append(local)
+    return "\n".join(lines)
+
+
+def _stored_signal_time(row: dict[str, Any]) -> str:
+    """Readable signal time of a stored candidate: date for daily, date + time intraday."""
+    stamp = str(row["detected_at"]).replace("T", " ")
+    return stamp[:10] if row["timeframe"] == BarSize.DAY_1.value else stamp[:16]
+
+
+def _stored_proposal(row: dict[str, Any]) -> TradeProposal:
+    return TradeProposal(
+        symbol=row["symbol"], entry=row["entry"], stop_loss=row["stop_loss"], target=row["target"]
+    )
+
+
+def draft_order(settings: Settings, input_fn: InputFn, output: OutputFn) -> str:
+    """Menu 9: draft a paper bracket order from a stored candidate; submit only after YES."""
+    candidates = _safe_save(settings, lambda st: st.latest_candidates(limit=10))
+    if not candidates:
+        return "Draft Paper Order: no stored candidates. Run menu 2 (or 3) first."
+    rows = [
+        [
+            str(i),
+            c["symbol"],
+            c["pattern"],
+            c["timeframe"],
+            _stored_signal_time(c),
+            f"{c['entry']:,.2f}",
+            f"{c['stop_loss']:,.2f}",
+            f"{c['target']:,.2f}",
+            f"{c['total_score']:.1f}",
+        ]
+        for i, c in enumerate(candidates, start=1)
+    ]
+    output(
+        "\nLATEST STORED CANDIDATES (saved "
+        + candidates[0]["created_at"][:16].replace("T", " ")
+        + " UTC)\n"
+        + format_table(
+            ["#", "Symbol", "Pattern", "TF", "Signal bar", "Entry", "Stop", "Target", "Score"],
+            rows,
+            left=frozenset({1, 2}),
+        )
+    )
+    answer = _ask(input_fn, "Candidate number to draft (Enter to cancel)", "cancel")
+    if answer is None or not answer.isdigit() or not 1 <= int(answer) <= len(candidates):
+        return "Draft Paper Order: cancelled."
+    chosen = candidates[int(answer) - 1]
+    broker = make_broker(settings)
+    manager = OrderManager(broker, settings.ibkr, settings.risk)
+    source = f"{chosen['pattern']} {chosen['timeframe']} {_stored_signal_time(chosen)}"
+    assessment, draft = manager.draft(_stored_proposal(chosen), source)
+    lines = ["", f"ORDER PREVIEW: {chosen['symbol']} ({source})", *render_risk(assessment, "  ")]
+    if draft is None:
+        lines.append("Not drafted: the risk check rejected this trade (see FAIL lines above).")
+        return "\n".join(lines)
+    summary = draft.summary()
+    width = max(len(k) for k in summary)
+    lines += ["", "PAPER ORDER (bracket: entry + stop-loss + target):"]
+    lines += [f"  {k:<{width}}  {v}" for k, v in summary.items()]
+    order_id = _safe_save(
+        settings, lambda st: st.save_order(draft, OrderStatus.DRAFT, "draft created")
+    )
+    lines.append(f"Saved as draft order #{order_id}." if order_id else "Draft not saved.")
+    blockers = manager.submission_blockers()
+    if blockers:
+        lines.append("Not submitted: " + "; ".join(blockers) + ".")
+        return "\n".join(lines)
+    output("\n".join(lines))
+    storage = make_storage(settings)
+    try:
+        manager.storage = storage
+
+        def confirm(prompt: str) -> str:
+            try:
+                return input_fn(prompt)
+            except EOFError:
+                return ""
+
+        result = manager.submit(draft, confirm, order_id)
+    finally:
+        storage.close()
+    detail = f" (filled {result.filled_quantity})" if result.filled_quantity else ""
+    return f"Order #{order_id}: {result.status.value}{detail}: {result.message}"
+
+
+def view_trade_history(settings: Settings, input_fn: InputFn) -> str:
+    """Menu 10: stored paper orders and their status history."""
+    orders = _safe_save(settings, lambda st: st.list_orders(limit=30))
+    if orders is None:
+        return "View Trade History: the database could not be opened."
+    if not orders:
+        return "View Trade History: no orders yet. Draft one with menu 9."
+    rows = [
+        [
+            str(o["id"]),
+            o["created_at"][:16].replace("T", " "),
+            o["symbol"],
+            o["status"],
+            f"{o['quantity']:,}",
+            f"{o['filled_quantity']:,}",
+            f"{o['entry_price']:,.2f}",
+            f"{o['stop_loss']:,.2f}",
+            f"{o['target']:,.2f}",
+            f"{o['max_loss']:,.2f}",
+            o["account_id"] or "-",
+        ]
+        for o in orders
+    ]
+    lines = [
+        "",
+        "PAPER ORDERS (newest first)",
+        format_table(
+            [
+                "#",
+                "Created (UTC)",
+                "Symbol",
+                "Status",
+                "Qty",
+                "Filled",
+                "Entry",
+                "Stop",
+                "Target",
+                "Max loss",
+                "Account",
+            ],
+            rows,
+            left=frozenset({2, 3, 10}),
+        ),
+    ]
+    answer = _ask(input_fn, "Order number for its history (Enter to skip)", "skip")
+    if answer and answer.isdigit():
+        events = _safe_save(settings, lambda st: st.order_events(int(answer))) or []
+        if not events:
+            lines.append(f"No history for order #{answer}.")
+        for e in events:
+            lines.append(
+                f"  {e['created_at'][:19].replace('T', ' ')}  {e['status']:<16} "
+                f"filled {e['filled_quantity']}  {e['message']}"
+            )
+    return "\n".join(lines)
+
+
+def refresh_order(settings: Settings, order_id: int) -> str:
+    """Fetch the latest broker status of a submitted order (used once IBKR is connected)."""
+    broker = make_broker(settings)
+    order = _safe_save(settings, lambda st: st.get_order(order_id))
+    if order is None or not order.get("broker_ids_json"):
+        return f"Order #{order_id} has not been submitted."
+    if broker is None:
+        return "IBKR not connected."
+    ids = BrokerOrderIds.model_validate(json.loads(order["broker_ids_json"]))
+    storage = make_storage(settings)
+    try:
+        update = OrderManager(broker, settings.ibkr, settings.risk, storage).refresh(order_id, ids)
+    finally:
+        storage.close()
+    return f"Order #{order_id}: {update.status.value}, filled {update.filled_quantity}"
 
 
 def handle_choice(
@@ -964,6 +1317,18 @@ def handle_choice(
         return True
     if item.key == "4":
         output(view_indicators(settings, input_fn))
+        return True
+    if item.key == "7":
+        output(view_strategy_performance(settings, input_fn))
+        return True
+    if item.key == "8":
+        output(view_account(settings))
+        return True
+    if item.key == "9":
+        output(draft_order(settings, input_fn, output))
+        return True
+    if item.key == "10":
+        output(view_trade_history(settings, input_fn))
         return True
     if item.key == "11":
         output(render_settings(settings))
@@ -1004,7 +1369,7 @@ def main() -> int:
     except ConfigError as exc:
         print(exc)
         return 1
-    configure_logging(settings.log_level)
+    configure_logging(settings.log_level, settings.log_file)
     logger.info("app_start version=%s data_source=%s", __version__, settings.data_source.value)
     try:
         run(settings)

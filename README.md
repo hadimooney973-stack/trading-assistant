@@ -95,6 +95,17 @@ warn about multiple testing and small samples, and never change the live
 configuration. Menus 5 and 6. Methodology and limitations:
 [docs/backtesting.md](docs/backtesting.md).
 
+## Storage and paper orders
+
+Scans, candidates (with every indicator value and score component), Claude
+analyses, backtests, experiments and orders are stored in SQLite
+(`data/trading_assistant.db`, git-ignored). Menu 9 drafts a bracket order from
+a stored candidate and shows every risk figure. Submission needs order entry
+enabled, a connected IBKR **paper** account (`DU...`), a passing risk re-check,
+a typed `YES`, and a second paper-account check immediately before sending.
+Until Stage 2B there is no broker, so drafts are saved but never sent. Details:
+[docs/storage_and_orders.md](docs/storage_and_orders.md).
+
 ## Development
 
 ```bash

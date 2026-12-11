@@ -143,6 +143,7 @@ class Settings(BaseModel):
     database_path: Path = Path("data/trading_assistant.db")
     output_dir: Path = Path("output")
     log_level: str = "INFO"
+    log_file: Path = Path("logs/trading_assistant.log")
 
     @field_validator("log_level")
     @classmethod
@@ -178,6 +179,7 @@ class Settings(BaseModel):
             "Database path": str(self.database_path),
             "Output directory": str(self.output_dir),
             "Log level": self.log_level,
+            "Log file": str(self.log_file),
         }
 
 
@@ -219,6 +221,7 @@ _ENV_NAMES: dict[tuple[str, ...], str] = {
     ("database_path",): "DATABASE_PATH",
     ("output_dir",): "OUTPUT_DIR",
     ("log_level",): "LOG_LEVEL",
+    ("log_file",): "LOG_FILE",
     ("ibkr", "host"): "IBKR_HOST",
     ("ibkr", "port"): "IBKR_PORT",
     ("ibkr", "client_id"): "IBKR_CLIENT_ID",
@@ -306,6 +309,7 @@ def load_settings(
     _put(data, "database_path", env, "DATABASE_PATH")
     _put(data, "output_dir", env, "OUTPUT_DIR")
     _put(data, "log_level", env, "LOG_LEVEL")
+    _put(data, "log_file", env, "LOG_FILE")
 
     try:
         return Settings.model_validate(data)

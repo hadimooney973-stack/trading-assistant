@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 7 complete.** Next: Stage 8 (storage and interface),
+Current stage: **Stage 8 complete.** Next: Stage 9 (visualization and documentation),
 started only after the user types `continue`. Stage 2B (IBKR) is deferred until
 the user says "start Stage 2B".
 
@@ -16,6 +16,7 @@ the user says "start Stage 2B".
 | 5 | Stage 5: Claude integration | `stage-5` | 2026-12-10 | Done (live API not yet verified) |
 | 6 | Stage 6: Risk management | `stage-6` | 2026-12-10 | Done |
 | 7 | Stage 7: Backtesting and research | `stage-7` | 2026-12-10 | Done |
+| 8 | Stage 8: Storage and interface | `stage-8` | 2026-12-10 | Done (broker path verified with a fake broker only) |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
@@ -139,24 +140,44 @@ the user says "start Stage 2B".
 
 **Implemented but not verified:** none.
 
+### Stage 8: Storage and interface (`stage-8`)
+
+**Verified (run in this environment):**
+- `pytest`: 326 passed (64 new).
+  - Storage: round trips for scans, candidates (with indicator values and all
+    score components), Claude analyses, backtests (config deduplication, trades
+    summing to net P&L), experiments, orders and their event log; UTC
+    timestamps; idempotent schema; foreign-key cascades and integrity.
+  - Orders with a fake broker: order entry disabled by default, no broker,
+    disconnected, live (`U...`) account refused; anything but `YES` sends
+    nothing; an account switch or disconnect between confirmation and sending
+    is caught by the second check; risk re-check against the live account
+    (daily loss, reduced quantity); successful submission recorded with the
+    account ID; broker rejection recorded; partial fills, refresh and cancel
+    remainder; drafting uses the live account.
+  - Architecture: the Claude analyst and every core module are checked by
+    parsing imports (no `orders` in the analyst, no `ib_async` anywhere).
+  - Mocked integration: menu 2 -> 9 -> `YES` -> 10 -> 8 with a fake paper
+    broker; drafts without a broker; live account blocked; menu 5 -> 7; a
+    database failure does not break the menu; logs go to the file and the
+    terminal shows warnings only.
+- Manual run of menus 2, 9, 10, 8, 5 and 7 against a scratch database.
+- Ruff, Ruff format and strict mypy are clean.
+
+**Implemented but NOT verified:**
+- Submission to a real broker. No broker implementation exists yet (Stage
+  2B); the path is verified only with `FakeBroker` in tests.
+
 ## Open issues / notes
 
-- The test suite now takes about 25 s, mostly because menu tests compute
-  backtest history for scoring. Acceptable; caching could be added in Stage 8.
-- Backtest results are not yet persisted (Stage 8 storage).
-
-- Risk checks assume a flat account until IBKR (Stage 2B) or paper-order
-  tracking (Stage 8) supplies real positions and P&L.
-
+- Real paper-account verification and order submission await Stage 2B; until
+  then risk checks assume a flat account with `ACCOUNT_EQUITY`.
 - Live Claude verification pending (see Stage 5).
-- Claude analyses are not yet persisted (SQLite storage in Stage 8).
-
-- Scores are judgement-based heuristics; whether any pattern has an edge is
-  untested until Stage 7 backtests (historical-performance component pending).
-- Scored candidates are not yet persisted (SQLite storage in Stage 8).
-
-- Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
 - Bid-ask spread filtering and time-of-day-adjusted intraday relative volume
   need live quotes (Stage 2B).
-- Logs go to stderr alongside the menu. Consider sending them to a `logs/` file in Stage 8.
-- README is a placeholder; the full version is due in Stage 9 (LICENSE and CI also in Stage 9).
+- Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
+- The test suite takes about 40 s, mostly because menu tests compute backtest
+  history for scoring. Acceptable for now; it could be cached.
+- README is a placeholder; the full version is due in Stage 9 (with LICENSE and CI).
+- Resolved: scanner metrics now come from `indicators.py` (Stage 3); logs go to
+  `LOG_FILE` and the terminal shows warnings only (Stage 8).
