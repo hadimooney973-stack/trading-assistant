@@ -1,10 +1,10 @@
 """Watchlist-based scanning for day-trading candidates.
 
-Before IBKR is connected (Stage 2B) the scanner works on a watchlist: for each
-symbol it reads daily bars from the configured :class:`MarketDataProvider`,
-computes simple liquidity and activity metrics, applies filters, and ranks the
-survivors. Passing the scan only makes a symbol a *candidate* for further
-analysis. It says nothing about tradability or expected profit.
+The scanner works on a watchlist: for each symbol it reads daily bars from the
+configured :class:`MarketDataProvider`, computes simple liquidity and activity
+metrics, applies filters, and ranks the survivors. Passing the scan only makes a
+symbol a *candidate* for further analysis. It says nothing about tradability or
+expected profit.
 
 Methodology (end-of-day scan):
 
@@ -23,8 +23,8 @@ implementation of each formula.
 Ranking: relative volume (descending), then absolute percentage change
 (descending), then symbol, so the order is deterministic.
 
-Not yet covered (needs live quotes, Stage 2B): bid-ask spread, and intraday
-relative volume adjusted for time of day.
+Not covered: bid-ask spread (bar data has no quotes), and intraday relative
+volume adjusted for time of day.
 """
 
 from __future__ import annotations

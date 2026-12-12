@@ -5,7 +5,7 @@ as JSON, and the fields that are filtered or compared get real columns. The
 database file (``DATABASE_PATH``, default ``data/trading_assistant.db``) is
 git-ignored because it may contain account-specific data.
 
-Tables (schema version 1):
+Tables (schema version 2):
 
 * ``scan_runs`` / ``scan_results``: watchlist scans and per-symbol metrics.
 * ``candidates`` / ``indicator_values`` / ``score_components``: detected and
@@ -14,7 +14,13 @@ Tables (schema version 1):
 * ``strategy_configs``, ``backtest_runs`` / ``backtest_trades``: configurations,
   metrics and trades, comparable across runs.
 * ``experiments``: parameter-research reports.
-* ``orders`` / ``order_events``: paper orders and an append-only status log.
+* ``orders`` / ``order_events``: simulated orders and an append-only status log.
+* ``sim_state``, ``sim_orders``, ``sim_fills``, ``sim_account_history``: the
+  simulated paper broker's account, its brackets, every fill, and equity
+  snapshots taken at each evaluation (see ``sim_broker.py``).
+
+Version 1 databases are migrated in place (new tables plus the ``orders.timeframe``
+column); nothing is deleted.
 """
 
 from __future__ import annotations
@@ -38,7 +44,7 @@ if TYPE_CHECKING:
     from trading_assistant.scanner import ScanResult
     from trading_assistant.scoring import ScoredCandidate
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -174,7 +180,8 @@ CREATE TABLE IF NOT EXISTS orders (
     filled_quantity INTEGER NOT NULL DEFAULT 0,
     avg_fill_price REAL,
     account_id TEXT,
-    broker_ids_json TEXT
+    broker_ids_json TEXT,
+    timeframe TEXT NOT NULL DEFAULT '1d'
 );
 CREATE TABLE IF NOT EXISTS order_events (
     id INTEGER PRIMARY KEY,
@@ -183,6 +190,52 @@ CREATE TABLE IF NOT EXISTS order_events (
     status TEXT NOT NULL,
     filled_quantity INTEGER NOT NULL DEFAULT 0,
     message TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sim_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sim_orders (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    entry_type TEXT NOT NULL,
+    limit_price REAL,
+    stop_loss REAL NOT NULL,
+    target REAL NOT NULL,
+    quantity INTEGER NOT NULL,
+    filled_quantity INTEGER NOT NULL DEFAULT 0,
+    avg_entry_price REAL,
+    status TEXT NOT NULL,
+    placed_bar TEXT NOT NULL,
+    last_evaluated_bar TEXT NOT NULL,
+    last_fill_bar TEXT,
+    exit_bar TEXT,
+    exit_price REAL,
+    exit_reason TEXT,
+    realized_pnl REAL NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sim_fills (
+    id INTEGER PRIMARY KEY,
+    sim_order_id INTEGER NOT NULL REFERENCES sim_orders(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    bar_time TEXT NOT NULL,
+    side TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    price REAL NOT NULL,
+    commission REAL NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sim_account_history (
+    id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    through TEXT NOT NULL,
+    cash REAL NOT NULL,
+    equity REAL NOT NULL,
+    realized_pnl REAL NOT NULL,
+    unrealized_pnl REAL NOT NULL,
+    open_positions INTEGER NOT NULL
 );
 """
 
@@ -210,11 +263,18 @@ class Storage:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
         )
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Bring older databases up to date without deleting anything."""
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(orders)")}
+        if "timeframe" not in columns:
+            self._conn.execute("ALTER TABLE orders ADD COLUMN timeframe TEXT NOT NULL DEFAULT '1d'")
 
     def close(self) -> None:
         """Close the connection."""
@@ -486,7 +546,8 @@ class Storage:
             cur = db.execute(
                 "INSERT INTO orders(created_at, updated_at, symbol, direction, quantity, "
                 "entry_type, entry_price, stop_loss, target, max_loss, potential_profit, "
-                "risk_reward, source, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "risk_reward, source, status, timeframe) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     now,
                     now,
@@ -502,6 +563,7 @@ class Storage:
                     draft.risk_reward,
                     draft.source,
                     status.value,
+                    draft.timeframe.value,
                 ),
             )
             order_id = int(cur.lastrowid or 0)
@@ -561,3 +623,143 @@ class Storage:
     def order_events(self, order_id: int) -> list[dict[str, Any]]:
         """Status history of one order, oldest first."""
         return self.query("SELECT * FROM order_events WHERE order_id = ? ORDER BY id", (order_id,))
+
+    # --- Simulated broker -------------------------------------------------------------
+
+    _SIM_ORDER_FIELDS = frozenset(
+        {
+            "updated_at",
+            "filled_quantity",
+            "avg_entry_price",
+            "status",
+            "last_evaluated_bar",
+            "last_fill_bar",
+            "exit_bar",
+            "exit_price",
+            "exit_reason",
+            "realized_pnl",
+            "message",
+        }
+    )
+
+    _SIM_ORDER_INSERT_FIELDS = _SIM_ORDER_FIELDS | frozenset(
+        {
+            "symbol",
+            "timeframe",
+            "entry_type",
+            "limit_price",
+            "stop_loss",
+            "target",
+            "quantity",
+            "placed_bar",
+        }
+    )
+
+    def sim_get_state(self, key: str) -> str | None:
+        """A simulated-account setting, or ``None``."""
+        row = self._conn.execute("SELECT value FROM sim_state WHERE key = ?", (key,)).fetchone()
+        return None if row is None else str(row["value"])
+
+    def sim_set_state(self, key: str, value: str) -> None:
+        """Store a simulated-account setting."""
+        with self._tx() as db:
+            db.execute("INSERT OR REPLACE INTO sim_state(key, value) VALUES (?, ?)", (key, value))
+
+    def sim_insert_order(self, fields: dict[str, Any]) -> int:
+        """Insert a simulated bracket order and return its ID."""
+        unknown = set(fields) - self._SIM_ORDER_INSERT_FIELDS
+        if unknown:
+            raise ValueError(f"unknown sim_orders fields: {sorted(unknown)}")
+        now = _now()
+        row = {"created_at": now, "updated_at": now, **fields}
+        columns = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        with self._tx() as db:
+            cur = db.execute(
+                f"INSERT INTO sim_orders({columns}) VALUES ({marks})",
+                tuple(row.values()),
+            )
+            return int(cur.lastrowid or 0)
+
+    def sim_update_order(self, sim_order_id: int, **fields: Any) -> None:
+        """Update allowed fields of a simulated order."""
+        unknown = set(fields) - self._SIM_ORDER_FIELDS
+        if unknown:
+            raise ValueError(f"unknown sim_orders fields: {sorted(unknown)}")
+        fields = {"updated_at": _now(), **fields}
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        with self._tx() as db:
+            db.execute(
+                f"UPDATE sim_orders SET {assignments} WHERE id = ?",
+                (*fields.values(), sim_order_id),
+            )
+
+    def sim_get_order(self, sim_order_id: int) -> dict[str, Any] | None:
+        """One simulated order, or ``None``."""
+        rows = self.query("SELECT * FROM sim_orders WHERE id = ?", (sim_order_id,))
+        return rows[0] if rows else None
+
+    def sim_orders(self, statuses: Sequence[str] | None = None) -> list[dict[str, Any]]:
+        """Simulated orders, oldest first, optionally filtered by status."""
+        if not statuses:
+            return self.query("SELECT * FROM sim_orders ORDER BY id")
+        marks = ", ".join("?" for _ in statuses)
+        return self.query(
+            f"SELECT * FROM sim_orders WHERE status IN ({marks}) ORDER BY id",
+            tuple(statuses),
+        )
+
+    def sim_add_fill(
+        self,
+        sim_order_id: int,
+        bar_time: str,
+        side: str,
+        quantity: int,
+        price: float,
+        commission: float,
+        reason: str,
+    ) -> None:
+        """Record one simulated fill."""
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO sim_fills(sim_order_id, created_at, bar_time, side, quantity, "
+                "price, commission, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (sim_order_id, _now(), bar_time, side, quantity, price, commission, reason),
+            )
+
+    def sim_fills(self, sim_order_id: int | None = None) -> list[dict[str, Any]]:
+        """Simulated fills, oldest first."""
+        if sim_order_id is None:
+            return self.query("SELECT * FROM sim_fills ORDER BY id")
+        return self.query(
+            "SELECT * FROM sim_fills WHERE sim_order_id = ? ORDER BY id", (sim_order_id,)
+        )
+
+    def sim_add_history(
+        self,
+        through: str,
+        cash: float,
+        equity: float,
+        realized_pnl: float,
+        unrealized_pnl: float,
+        open_positions: int,
+    ) -> None:
+        """Store an equity snapshot taken at an evaluation."""
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO sim_account_history(created_at, through, cash, equity, "
+                "realized_pnl, unrealized_pnl, open_positions) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (_now(), through, cash, equity, realized_pnl, unrealized_pnl, open_positions),
+            )
+
+    def sim_history(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Equity snapshots, newest first."""
+        return self.query("SELECT * FROM sim_account_history ORDER BY id DESC LIMIT ?", (limit,))
+
+    def sim_reset(self) -> None:
+        """Delete the simulated account's orders, fills, history and settings."""
+        with self._tx() as db:
+            db.execute("DELETE FROM sim_fills")
+            db.execute("DELETE FROM sim_orders")
+            db.execute("DELETE FROM sim_account_history")
+            db.execute("DELETE FROM sim_state WHERE key != 'orders_enabled'")

@@ -50,8 +50,6 @@ def test_scan_markets_with_csv_sample_and_watchlist_override() -> None:
 
 
 def test_scan_markets_reports_unavailable_sources(tmp_path: Path) -> None:
-    ibkr = scan_markets(load_settings({"DATA_SOURCE": "ibkr"}))
-    assert "not available yet" in ibkr
     missing = scan_markets(
         load_settings({"DATA_SOURCE": "csv", "CSV_DATA_DIR": str(tmp_path / "nope")})
     )
@@ -137,8 +135,9 @@ def test_view_candidates_table() -> None:
     assert "not a probability" in report
 
 
-def test_view_candidates_unavailable_source() -> None:
-    assert "not available yet" in view_candidates(load_settings({"DATA_SOURCE": "ibkr"}))
+def test_view_candidates_unavailable_source(tmp_path: Path) -> None:
+    settings = load_settings({"DATA_SOURCE": "csv", "CSV_DATA_DIR": str(tmp_path / "nope")})
+    assert "does not exist" in view_candidates(settings)
 
 
 def test_analyze_stock_shows_breakdown() -> None:
@@ -149,7 +148,7 @@ def test_analyze_stock_shows_breakdown() -> None:
     assert "Evidence:" in text
     for name in ("relative_volume", "risk_reward", "historical_performance"):
         assert name in text
-    assert "unavailable: needs live quotes" in text
+    assert "spread" not in text  # no quote data, so no spread component
 
 
 def test_analyze_stock_unknown_symbol_and_eof() -> None:
@@ -282,7 +281,7 @@ def test_analysis_shows_every_risk_calculation() -> None:
         "potential profit at target",
         "[ok] daily_loss_limit",
         "[ok] min_risk_reward",
-        "Sizing assumes a flat account",
+        "Sizing uses the SIMULATED paper account",
     ):
         assert fragment in text
 
@@ -357,54 +356,96 @@ def run_menu(settings: Settings, *steps: tuple[str, tuple[str, ...]]) -> list[st
     return out
 
 
-def test_full_paper_order_flow_with_fake_broker(monkeypatch: pytest.MonkeyPatch) -> None:
-    broker = FakeBroker()
-    monkeypatch.setattr(app_module, "make_broker", lambda _s: broker)
-    settings = load_settings({"IBKR_ENABLE_ORDERS": "true"})
-    out = run_menu(settings, ("2", ()), ("9", ("1", "YES")), ("10", ("1",)), ("8", ()))
+ENABLED = {"PAPER_ORDERS_ENABLED": "true"}
+
+
+def test_full_simulated_order_flow() -> None:
+    """Menu 2 -> 9 (market) -> YES -> 10 -> 8 against the real simulated broker."""
+    settings = load_settings(ENABLED)
+    out = run_menu(settings, ("2", ()), ("9", ("1", "market", "YES")), ("10", ("1",)), ("8", ("",)))
     text = "\n".join(out)
-    assert "Saved as scan #1" in text
-    assert "ORDER PREVIEW" in text and "Estimated maximum loss" in text
-    assert "Order #1: submitted" in text
-    assert len(broker.placed) == 1
-    assert "PAPER ORDERS" in text and "DU1234567" in text
-    assert "draft created" in text and "submitted" in text  # event history
-    assert "PAPER ACCOUNT DU1234567 (verified paper" in text
-    assert "Order entry: ENABLED" in text
+    assert "SIMULATED ORDER PREVIEW: DELTA" in text and "Estimated maximum loss" in text
+    assert "Market entries fill at the latest close plus slippage (optimistic)" in text
+    assert "Order #1: filled" in text
+    assert "Simulation evaluated through bars up to 2026-12-04 (1d)" in text
+    assert "SIMULATED ORDERS" in text and "SIM-1" in text and "Simulated fills:" in text
+    assert "SIMULATED PAPER ACCOUNT SIMULATED" in text and "Open SIMULATED positions" in text
 
 
-def test_order_not_confirmed_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    broker = FakeBroker()
-    monkeypatch.setattr(app_module, "make_broker", lambda _s: broker)
-    settings = load_settings({"IBKR_ENABLE_ORDERS": "true"})
-    out = run_menu(settings, ("2", ()), ("9", ("1", "yes")))
-    assert "Order #1: draft: not confirmed" in out[-1]
-    assert broker.placed == []
+def test_limit_entry_above_the_market_stays_working() -> None:
+    out = run_menu(load_settings(ENABLED), ("2", ()), ("9", ("1", "limit", "YES")), ("8", ("",)))
+    text = "\n".join(out)
+    assert "Order #1: submitted" in text and "limit 9.99 not reached yet" in text
+    assert "Working SIMULATED entries" in text
 
 
-def test_without_broker_draft_is_saved_but_not_submitted() -> None:
-    out = run_menu(load_settings({}), ("2", ()), ("9", ("1",)), ("10", ("",)))
+def test_orders_disabled_by_default_saves_draft_only() -> None:
+    out = run_menu(load_settings({}), ("2", ()), ("9", ("1", "market")), ("10", ("",)))
     text = "\n".join(out)
     assert "Saved as draft order #1" in text
-    assert "Not submitted: order entry is disabled" in text and "IBKR not connected" in text
+    assert "Not placed: simulated order entry is disabled (enable it in Settings" in text
     assert "draft" in out[-1]
 
 
-def test_live_account_blocks_submission_and_account_view(monkeypatch: pytest.MonkeyPatch) -> None:
-    broker = FakeBroker(account_ids=["U12345"])
-    monkeypatch.setattr(app_module, "make_broker", lambda _s: broker)
-    settings = load_settings({"IBKR_ENABLE_ORDERS": "true"})
-    out = run_menu(settings, ("2", ()), ("9", ("1",)), ("8", ()))
-    assert "not a paper account" in out[-2] and broker.placed == []
-    assert "is not a paper account" in out[-1]
+def test_enable_in_settings_then_place() -> None:
+    out = run_menu(
+        load_settings({}),
+        ("11", ("ENABLE",)),
+        ("2", ()),
+        ("9", ("1", "market", "YES")),
+        ("11", ("DISABLE",)),
+    )
+    text = "\n".join(out)
+    assert "Simulated order entry ENABLED" in text
+    assert "Order #1: filled" in text
+    assert "Simulated order entry disabled." in out[-1]
+
+
+def test_order_not_confirmed_places_nothing() -> None:
+    out = run_menu(load_settings(ENABLED), ("2", ()), ("9", ("1", "market", "yes")))
+    assert "Order #1: draft: not confirmed; nothing was placed" in out[-1]
+    storage = Storage(load_settings({}).database_path)
+    assert storage.sim_orders() == [] and storage.sim_fills() == []
+
+
+def test_non_simulated_broker_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = FakeBroker(simulated_sequence=[False])
+    monkeypatch.setattr(app_module, "make_broker", lambda _s, _st: broker)
+    out = run_menu(load_settings(ENABLED), ("2", ()), ("9", ("1", "market")), ("8", ()))
+    assert "only the in-program simulated broker is allowed" in out[-2]
+    assert "not the in-program simulation; refused" in out[-1]
+    assert broker.placed == []
+
+
+def test_advance_and_reset_simulated_account() -> None:
+    settings = load_settings(ENABLED)
+    run_menu(settings, ("2", ()), ("9", ("1", "market", "YES")))
+
+    advanced = "\n".join(run_menu(settings, ("8", ("A",))))
+    assert advanced.count("Simulation evaluated through bars up to") == 2  # on open + advance
+    assert "DELTA" in advanced
+
+    assert "Reset cancelled" in run_menu(settings, ("8", ("R", "no")))[-1]
+    storage = Storage(settings.database_path)
+    assert len(storage.sim_orders()) == 1  # nothing was erased
+
+    reset = run_menu(settings, ("8", ("R", "RESET")))[-1]
+    assert "Simulated account reset to 100,000.00 cash" in reset
+    assert storage.sim_orders() == [] and storage.sim_fills() == []
+    history = "\n".join(run_menu(settings, ("10", ("1",))))
+    assert "simulated account was reset" in history
 
 
 def test_draft_order_edge_cases() -> None:
     assert "no stored candidates" in run_menu(load_settings({}), ("9", ()))[-1]
     strict = load_settings({"MIN_RISK_REWARD": "3"})
-    out = run_menu(strict, ("2", ()), ("9", ("1",)))
+    out = run_menu(strict, ("2", ()), ("9", ("1", "limit")))
     assert "Not drafted" in out[-1] and "[FAIL] min_risk_reward" in out[-1]
     assert "cancelled" in run_menu(load_settings({}), ("2", ()), ("9", ("99",)))[-1]
+    assert (
+        "must be limit or market"
+        in run_menu(load_settings({}), ("2", ()), ("9", ("1", "stop")))[-1]
+    )
 
 
 def test_backtest_is_stored_and_listed() -> None:

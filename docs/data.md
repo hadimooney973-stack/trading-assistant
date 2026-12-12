@@ -10,7 +10,6 @@ Select the provider with `DATA_SOURCE` in `.env`:
 |-------------|-------------------------|--------------------------------------------------|
 | `synthetic` | `SyntheticDataProvider` | Default. Reproducible fake data, no setup.       |
 | `csv`       | `CSVDataProvider`       | Your own files in `CSV_DATA_DIR`.                |
-| `ibkr`      | (Stage 2B)              | Reports "not available yet" until implemented.   |
 
 ## Canonical bar format
 
@@ -19,7 +18,7 @@ Every provider returns the same shape, enforced by `validate_bars`:
 - **Index**: `DatetimeIndex` named `timestamp`, tz-aware, `America/New_York`,
   sorted ascending, unique.
   - Intraday bars are stamped at the bar **start** (`09:30` covers
-    `[09:30, 09:35)` for 5-minute bars), the same convention IBKR uses.
+    `[09:30, 09:35)` for 5-minute bars), the common data-vendor convention.
   - Daily bars are stamped at midnight of the session date.
 - **Columns**: `open`, `high`, `low`, `close`, `volume`, all `float64`.
 
@@ -89,13 +88,13 @@ on every run and every day.
 It is a toy model for exercising code paths. Results on synthetic data say
 **nothing** about real-market performance.
 
-## Scanner (before IBKR)
+## Scanner
 
 `scanner.scan_watchlist` runs an **end-of-day** scan over the watchlist using
 daily bars. The methodology, including look-ahead protection and why the scan
 bar is excluded from its own volume baseline, is in the `scanner.py` module
-docstring. Bid-ask spread and time-of-day-adjusted intraday relative volume
-need live quotes and arrive with IBKR in Stage 2B.
+docstring. Bid-ask spread is not available (bar data has no quotes), and intraday
+relative volume is not adjusted for time of day in the scan.
 
 ## Known data limitations
 

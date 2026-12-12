@@ -69,7 +69,7 @@ def test_candidates_with_indicators_and_components(storage: Storage) -> None:
     first = report.candidates[0]
     assert latest[0]["symbol"] == first.symbol and latest[0]["scan_id"] == scan_id
     components = storage.candidate_components(ids[0])
-    assert len(components) == 10
+    assert len(components) == 9
     stored = {c["name"]: c for c in components}
     original = {c.name: c for c in first.components}
     for name, comp in original.items():
@@ -124,7 +124,7 @@ def test_experiment_saved(storage: Storage) -> None:
 def test_order_lifecycle_and_event_log(storage: Storage) -> None:
     oid = storage.save_order(draft(), OrderStatus.DRAFT, "draft created")
     storage.set_order_broker_ids(
-        oid, BrokerOrderIds(parent_id="1", stop_id="2", target_id="3"), "DU1"
+        oid, BrokerOrderIds(parent_id="1", stop_id="2", target_id="3"), "SIM-1"
     )
     storage.update_order_status(oid, OrderStatus.PARTIALLY_FILLED, "partial", 4, 50.01)
     storage.update_order_status(oid, OrderStatus.FILLED, "filled", 10, 50.02)
@@ -135,7 +135,7 @@ def test_order_lifecycle_and_event_log(storage: Storage) -> None:
         10,
         50.02,
     )
-    assert order["account_id"] == "DU1"
+    assert order["account_id"] == "SIM-1"
     events = storage.order_events(oid)
     assert [(e["status"], e["filled_quantity"]) for e in events] == [
         ("draft", 0),

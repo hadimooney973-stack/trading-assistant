@@ -1,4 +1,4 @@
-"""Paper-order safety tests. Every broker is a fake; nothing touches a real account."""
+"""Simulated-order safety tests. Brokers here are in-memory fakes; there is no real broker."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from fakes import FakeBroker
-from trading_assistant.config import IBKRSettings, RiskSettings
+from trading_assistant.config import RiskSettings
 from trading_assistant.orders import (
     BrokerOrderIds,
     OrderDraft,
@@ -17,7 +17,6 @@ from trading_assistant.orders import (
     OrderSafetyError,
     OrderStatus,
     OrderUpdate,
-    is_paper_account,
 )
 from trading_assistant.risk_management import (
     AccountState,
@@ -27,7 +26,7 @@ from trading_assistant.risk_management import (
 )
 from trading_assistant.storage import Storage
 
-ENABLED = IBKRSettings(enable_orders=True)
+ENABLED = True
 LIMITS = RiskSettings()
 PROPOSAL = TradeProposal(symbol="AAA", entry=50.0, stop_loss=48.0, target=54.0)
 SRC = Path(__file__).resolve().parents[1] / "src" / "trading_assistant"
@@ -42,29 +41,10 @@ def yes(_prompt: str) -> str:
 
 
 def manager(
-    broker: FakeBroker | None, ibkr: IBKRSettings = ENABLED, tmp: Path | None = None
+    broker: FakeBroker | None, enabled: bool = ENABLED, tmp: Path | None = None
 ) -> tuple[OrderManager, Storage]:
     storage = Storage(tmp / "t.db" if tmp else ":memory:")
-    return OrderManager(broker, ibkr, LIMITS, storage), storage
-
-
-# --- Paper-account detection -----------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("account", "paper"),
-    [
-        ("DU1234567", True),
-        (" du1234567 ", True),
-        ("U12345", False),
-        ("DU", False),
-        ("", False),
-        ("XDU123", False),
-        ("F1234567", False),
-    ],
-)
-def test_is_paper_account(account: str, paper: bool) -> None:
-    assert is_paper_account(account) is paper
+    return OrderManager(broker, enabled, LIMITS, storage), storage
 
 
 # --- Drafts -------------------------------------------------------------------------------
@@ -114,27 +94,35 @@ def test_invalid_drafts_rejected(overrides: dict[str, object]) -> None:
 
 def test_orders_disabled_by_default_blocks_submission() -> None:
     broker = FakeBroker()
-    mgr, _ = manager(broker, IBKRSettings())
+    mgr, _ = manager(broker, enabled=False)
     result = mgr.submit(make_draft(), yes)
     assert not result.submitted and "disabled" in result.message
+    assert "Settings" in result.message
     assert broker.placed == []
 
 
 def test_no_broker_or_disconnected_blocks_submission() -> None:
     mgr, _ = manager(None)
-    assert "IBKR not connected" in mgr.submit(make_draft(), yes).message
+    assert "no simulated broker" in mgr.submit(make_draft(), yes).message
     broker = FakeBroker(connected_sequence=[False])
     mgr, _ = manager(broker)
-    assert "not connected" in mgr.submit(make_draft(), yes).message
+    assert "not available" in mgr.submit(make_draft(), yes).message
     assert broker.placed == []
 
 
-def test_live_account_is_refused() -> None:
-    broker = FakeBroker(account_ids=["U12345"])
+def test_non_simulated_broker_is_always_refused() -> None:
+    # No real-broker code path exists; if one were ever added, it is refused.
+    broker = FakeBroker(simulated_sequence=[False])
+    prompts: list[str] = []
+
+    def record(prompt: str) -> str:
+        prompts.append(prompt)
+        return "YES"
+
     mgr, _ = manager(broker)
-    result = mgr.submit(make_draft(), yes)
-    assert not result.submitted and "not a paper account" in result.message
-    assert broker.placed == []
+    result = mgr.submit(make_draft(), record)
+    assert not result.submitted and "only the in-program simulated broker" in result.message
+    assert broker.placed == [] and prompts == []  # refused before even asking
 
 
 @pytest.mark.parametrize("answer", ["", "yes", "Y", "y", "YES please", "NO", "Yes"])
@@ -146,7 +134,7 @@ def test_anything_but_yes_sends_nothing(answer: str) -> None:
     assert broker.placed == []
 
 
-def test_confirmation_prompt_names_the_paper_account() -> None:
+def test_confirmation_prompt_says_simulated() -> None:
     prompts: list[str] = []
 
     def record(prompt: str) -> str:
@@ -155,27 +143,27 @@ def test_confirmation_prompt_names_the_paper_account() -> None:
 
     mgr, _ = manager(FakeBroker())
     mgr.submit(make_draft(), record)
-    assert "DU1234567" in prompts[0] and "YES" in prompts[0]
+    assert "SIMULATED" in prompts[0] and "SIM-TEST" in prompts[0] and "YES" in prompts[0]
 
 
-def test_account_switch_after_confirmation_is_caught() -> None:
-    # Checks before the prompt see a paper account; the re-check right before
-    # placing the order sees a live one.
-    broker = FakeBroker(account_ids=["DU1", "DU1", "U999"])
+def test_broker_change_after_confirmation_is_caught() -> None:
+    # Checks before the prompt see a simulated broker; the re-check right before
+    # placing the order does not.
+    broker = FakeBroker(simulated_sequence=[True, True, False])
     mgr, _ = manager(broker)
     result = mgr.submit(make_draft(), yes)
-    assert not result.submitted and "immediately before submission" in result.message
+    assert not result.submitted and "immediately before placing" in result.message
     assert broker.placed == []
 
 
 def test_disconnect_after_confirmation_is_caught() -> None:
     broker = FakeBroker(connected_sequence=[True, True, False])
     mgr, _ = manager(broker)
-    assert "immediately before submission" in mgr.submit(make_draft(), yes).message
+    assert "immediately before placing" in mgr.submit(make_draft(), yes).message
     assert broker.placed == []
 
 
-def test_risk_is_rechecked_against_the_live_account() -> None:
+def test_risk_is_rechecked_against_the_simulated_account() -> None:
     broker = FakeBroker(daily_pnl=-3_000)  # daily loss limit already hit
     mgr, _ = manager(broker)
     result = mgr.submit(make_draft(), yes)
@@ -202,7 +190,7 @@ def test_successful_submission_is_recorded(tmp_path: Path) -> None:
     assert result.submitted and result.status is OrderStatus.SUBMITTED
     assert broker.placed == [draft]
     row = storage.get_order(order_id)
-    assert row is not None and row["status"] == "submitted" and row["account_id"] == "DU1234567"
+    assert row is not None and row["status"] == "submitted" and row["account_id"] == "SIM-TEST"
     assert [e["status"] for e in storage.order_events(order_id)] == ["draft", "submitted"]
 
 
@@ -263,7 +251,7 @@ def make_draft_ids() -> BrokerOrderIds:
     return BrokerOrderIds(parent_id="P", stop_id="S", target_id="T")
 
 
-def test_drafting_uses_live_account_state() -> None:
+def test_drafting_uses_simulated_account_state() -> None:
     broker = FakeBroker(equity=50_000)
     mgr, _ = manager(broker)
     assessment, draft = mgr.draft(PROPOSAL)
@@ -289,25 +277,37 @@ def imported_modules(module: str) -> set[str]:
 def test_claude_analyst_cannot_reach_orders() -> None:
     imports = imported_modules("claude_analyst")
     assert "trading_assistant.orders" not in imports
-    assert not any("ib_async" in name for name in imports)
+    assert "trading_assistant.sim_broker" not in imports
 
 
-@pytest.mark.parametrize(
-    "module",
-    [
-        "indicators",
-        "patterns",
-        "scoring",
-        "risk_management",
-        "backtesting",
-        "research",
-        "claude_analyst",
-        "orders",
-        "storage",
-        "scanner",
-        "data_provider",
-        "candidates",
-    ],
+#: Broker SDKs and raw networking modules. None may appear anywhere in the code.
+FORBIDDEN_IMPORTS = (
+    "ib_async",
+    "ib_insync",
+    "ibapi",
+    "alpaca",
+    "tradier",
+    "robin_stocks",
+    "ccxt",
+    "requests",
+    "httpx",
+    "urllib",
+    "http.client",
+    "socket",
+    "websocket",
+    "aiohttp",
 )
-def test_core_modules_do_not_import_ibkr(module: str) -> None:
-    assert not any("ib_async" in name for name in imported_modules(module))
+ALL_MODULES = sorted(p.stem for p in SRC.glob("*.py") if p.stem != "__init__")
+
+
+@pytest.mark.parametrize("module", ALL_MODULES)
+def test_no_broker_or_network_code_anywhere(module: str) -> None:
+    for name in imported_modules(module):
+        assert not any(name == bad or name.startswith(bad + ".") for bad in FORBIDDEN_IMPORTS), (
+            f"{module} imports {name}"
+        )
+
+
+def test_only_the_claude_analyst_talks_to_the_network() -> None:
+    users = [m for m in ALL_MODULES if "anthropic" in imported_modules(m)]
+    assert users == ["claude_analyst"]

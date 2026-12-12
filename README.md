@@ -2,16 +2,17 @@
 
 [![tests](https://github.com/hadimooney973-stack/trading-assistant/actions/workflows/tests.yml/badge.svg)](https://github.com/hadimooney973-stack/trading-assistant/actions/workflows/tests.yml)
 
-> **PAPER TRADING ONLY. An educational research project. Nothing here is financial advice.**
+> **NO REAL TRADING. A terminal-only educational research project. Nothing here is financial advice.**
 
-A menu-driven quantitative trading research assistant in Python. It scans a
-watchlist for day-trading candidates and computes technical indicators with
-its own pandas/NumPy implementations. It detects six chart patterns with
-rule-based algorithms, ranks setups with a transparent scoring model, and sizes
-positions under strict risk limits. Strategies are backtested with
-chronological train/validation/test validation. Anthropic Claude explains and
-critiques the results without ever setting a number, and paper orders can be
-drafted for an Interactive Brokers paper account.
+A menu-driven quantitative trading research assistant for the terminal, in
+Python. It scans a watchlist of local market data for trading candidates and
+computes technical indicators with its own pandas/NumPy implementations. It
+detects six chart patterns with rule-based algorithms, ranks setups with a
+transparent scoring model, and sizes positions under strict risk limits.
+Strategies are backtested with chronological train/validation/test validation.
+Anthropic Claude explains and critiques the results without ever setting a
+number. Orders can be placed with an in-program **simulated** paper broker;
+there is no connection to any real brokerage.
 
 ![Daily price chart with moving averages, detected patterns, entry/stop/target, volume and RSI](docs/images/price_daily.png)
 
@@ -23,8 +24,10 @@ drafted for an Interactive Brokers paper account.
 - [Technologies](#technologies)
 - [Installation](#installation)
 - [Configuration](#configuration)
+- [Getting data](#getting-data)
 - [Usage](#usage)
 - [Methodology](#methodology)
+- [Simulated broker assumptions](#simulated-broker-assumptions)
 - [Screenshots](#screenshots)
 - [Testing and quality](#testing-and-quality)
 - [Project status](#project-status)
@@ -43,7 +46,8 @@ invented numbers.
 This project explores a disciplined alternative:
 
 - **Every number comes from Python**: indicators, pattern levels, scores,
-  position sizes and backtest statistics, each documented and unit-tested.
+  position sizes, simulated fills and backtest statistics, each documented and
+  unit-tested.
 - **Every ranking is auditable**: each score component is stored with its raw
   input, sub-score and weight.
 - **Claude is a critic, not a calculator**: it receives the computed data,
@@ -51,8 +55,9 @@ This project explores a disciplined alternative:
   answer is rejected.
 - **Strategies are judged out of sample**, with explicit warnings about
   multiple testing, small samples and overfitting.
-- **Safety is enforced in code**: read-only by default, paper accounts only, a
-  typed `YES` for every order.
+- **Safety is enforced in code**: there is no brokerage code path at all,
+  simulated order entry is off by default, and every simulated order needs a
+  typed `YES`.
 
 ## Features
 
@@ -65,21 +70,18 @@ This project explores a disciplined alternative:
 | 5 | Run Backtests | One strategy on the watchlist: metrics, exit reasons, trades, equity and drawdown chart |
 | 6 | Compare Strategies | All strategies side by side across train/validation/test periods, or a parameter experiment |
 | 7 | View Strategy Performance | Stored backtests, comparable over time, with their trades |
-| 8 | View Paper Trading Account | Paper account, exposure and open risk (requires IBKR) |
-| 9 | Draft Paper Order | Bracket order from a stored candidate, with all risk figures; submission only after safety checks and `YES` |
-| 10 | View Trade History | Paper orders and their status history |
-| 11 | Settings | Current configuration with secrets masked |
+| 8 | View Simulated Paper Account | Cash, equity, P&L, positions and working orders; **advance** the simulation to the latest data, or **reset** the account |
+| 9 | Draft Paper Order (simulated) | Bracket order from a stored candidate, with all risk figures; placed with the simulated broker only after the safety checks and `YES` |
+| 10 | View Trade History | Simulated orders, their status history and every simulated fill |
+| 11 | Settings | Current configuration with secrets masked; enable or disable simulated order entry |
 
 ## Architecture
 
 ```
-IBKR MARKET DATA
+LOCAL CSV DATA  (or synthetic data)
        |
        v
-MARKET SCANNER
-       |
-       v
-HISTORICAL DATA
+WATCHLIST SCANNER
        |
        v
 PYTHON QUANTITATIVE ENGINE
@@ -90,50 +92,50 @@ PYTHON QUANTITATIVE ENGINE
        +----> RISK MANAGEMENT
        |
        v
-CLAUDE ANALYSIS
+CLAUDE ANALYSIS (explanations only)
        |
        v
 RANKED TRADING CANDIDATES
        |
        v
-USER INTERFACE
+TERMINAL INTERFACE
        |
        v
-OPTIONAL PAPER ORDER
+OPTIONAL SIMULATED PAPER ORDER
        |
        v
-INTERACTIVE BROKERS
+SIMULATED BROKER + SQLITE
 ```
-
-Until Interactive Brokers is connected, market data comes from a CSV or a
-reproducible synthetic provider behind the same interface.
 
 | Module | Responsibility |
 |--------|----------------|
-| `config.py` | Environment-based settings (python-dotenv + Pydantic); paper-port and secret safety |
+| `config.py` | Environment-based settings (python-dotenv + Pydantic); secrets held as `SecretStr` |
 | `data_provider.py` | `MarketDataProvider` interface, validation/cleaning, synthetic and CSV providers |
 | `scanner.py` | Watchlist scan with end-of-day metrics and filters |
 | `indicators.py` | SMA, EMA, RSI, VWAP, ATR, volume measures, support/resistance, volatility, momentum |
 | `patterns.py` | Six rule-based pattern detectors with typed results and shared trade-level rules |
-| `scoring.py` | Ten-component transparent scoring and ranking |
+| `scoring.py` | Nine-component transparent scoring and ranking |
 | `candidates.py` | Scan → detect → score pipeline (UI-free) |
 | `claude_analyst.py` | Payload, structured-output call, Pydantic validation, numeric cross-check |
 | `risk_management.py` | Position sizing, exposure and daily-loss limits, pre-trade checks |
 | `backtesting.py` | Event-driven simulation, costs, metrics |
 | `research.py` | Chronological splits, parameter experiments, overfitting warnings |
-| `orders.py` | `Broker` interface and guarded paper-order submission |
-| `storage.py` | SQLite persistence for every result |
+| `orders.py` | Order models, the `Broker` interface, and the guarded `OrderManager` |
+| `sim_broker.py` | The simulated paper broker: fills against historical bars, account, persistence |
+| `storage.py` | SQLite persistence for every result and the simulated account |
 | `visualization.py` | matplotlib charts (no trading logic) |
 | `app.py` | Terminal menu only; all logic lives in the modules above |
 
-The core modules never import a broker library (a test parses their imports),
-and the UI is a thin layer, so a Streamlit dashboard could reuse everything.
+The UI is a thin layer over UI-free modules, so a Streamlit dashboard could
+reuse everything. A test parses the imports of every source module and fails if
+any of them imports a broker SDK or a networking library. The only network
+access is the optional Claude analysis.
 
 ## Technologies
 
 Python 3.11+, pandas, NumPy, Pydantic, python-dotenv, SQLite (`sqlite3`),
-matplotlib, the official Anthropic Python SDK, `ib_async` (for the IBKR stage),
-pytest, Ruff and mypy (strict), with GitHub Actions for CI.
+matplotlib and the official Anthropic Python SDK. Development uses pytest,
+Ruff and mypy (strict), with GitHub Actions for CI.
 
 ## Installation
 
@@ -162,35 +164,57 @@ and is git-ignored). See `.env.example` for every option.
 
 | Group | Variables |
 |-------|-----------|
-| Data | `DATA_SOURCE` (`synthetic`, `csv`, `ibkr`), `CSV_DATA_DIR`, `WATCHLIST`, `SYNTHETIC_SEED` |
-| IBKR | `IBKR_HOST`, `IBKR_PORT` (7497 TWS / 4002 Gateway), `IBKR_CLIENT_ID`, `IBKR_ALLOW_CUSTOM_PAPER_PORT`, `IBKR_ENABLE_ORDERS` |
+| Data | `DATA_SOURCE` (`synthetic` or `csv`; anything else is an error), `CSV_DATA_DIR`, `WATCHLIST`, `SYNTHETIC_SEED` |
+| Simulated trading | `PAPER_ORDERS_ENABLED` (default `false`; can also be toggled in Settings) |
 | Claude | `ANTHROPIC_API_KEY` (optional with `ant auth login`), `ANTHROPIC_MODEL` |
-| Risk | `ACCOUNT_EQUITY`, `RISK_PER_TRADE_PCT`, `MAX_OPEN_POSITIONS`, `MAX_DAILY_LOSS_PCT`, `MAX_POSITION_EXPOSURE_PCT`, `MAX_TOTAL_EXPOSURE_PCT`, `MIN_RISK_REWARD` |
+| Risk | `ACCOUNT_EQUITY` (also the simulated account's starting cash), `RISK_PER_TRADE_PCT`, `MAX_OPEN_POSITIONS`, `MAX_DAILY_LOSS_PCT`, `MAX_POSITION_EXPOSURE_PCT`, `MAX_TOTAL_EXPOSURE_PCT`, `MIN_RISK_REWARD` |
 | Output | `DATABASE_PATH`, `OUTPUT_DIR` (charts), `LOG_LEVEL`, `LOG_FILE` |
-
-**Market data.** The default `synthetic` source needs no setup. For your own
-data, put `<SYMBOL>_1d.csv` / `<SYMBOL>_5min.csv` files in a folder and set
-`DATA_SOURCE=csv` and `CSV_DATA_DIR`. Synthetic sample files are bundled in
-`data/sample/`. The format is in [docs/data.md](docs/data.md).
-
-**Interactive Brokers.** Paper trading only. The IBKR integration (live data,
-scanner, account, order routing) is the deferred Stage 2B. When enabled it will
-connect to TWS (port 7497) or IB Gateway (port 4002) with a paper account whose
-ID starts with `DU`. Live ports (7496, 4001) are always rejected. Order entry
-stays off unless `IBKR_ENABLE_ORDERS=true`.
 
 **Claude.** Sign in once with Anthropic's CLI (`ant auth login`) or set
 `ANTHROPIC_API_KEY`, then set `ANTHROPIC_MODEL` (the example uses
 `claude-opus-5-5`). Calls happen only when you answer `y` in menu 2 or 3,
-because each call is billed. Check the integration with one real call:
+because each call is billed. Without credentials, everything else keeps
+working. Check the integration with one real call:
 `python scripts/check_claude_analysis.py`.
+
+## Getting data
+
+The default `synthetic` source needs no setup: reproducible, fake bars for
+eight fictional tickers. To use your own data, set `DATA_SOURCE=csv` and point
+`CSV_DATA_DIR` at a folder with one file per symbol and bar size:
+
+```
+<CSV_DATA_DIR>/
+├── AAPL_1d.csv        daily bars (required for scanning)
+├── AAPL_5min.csv      5-minute bars (optional; intraday patterns are skipped without it)
+└── watchlist.csv      optional: one "symbol" column; otherwise every symbol with a file
+```
+
+```csv
+timestamp,open,high,low,close,volume
+2026-11-23,557.16,559.94,554.95,556.49,279294
+```
+
+- Header names are case-insensitive. The time column may be called
+  `timestamp`, `datetime`, `date` or `time`.
+- Timestamps without a timezone are read as New York time, and intraday
+  timestamps mark the bar start.
+- On load, rows with missing values, impossible prices (for example
+  high < close) or negative volume are dropped and logged, and duplicate
+  timestamps keep the last row.
+- Malformed files are reported with a clear message, not a traceback.
+
+`data/sample/` holds small synthetic sample files in this format. Full rules
+are in [docs/data.md](docs/data.md). Keep downloaded market data in a
+git-ignored folder (everything under `data/` except the samples is ignored),
+because data vendors' licences usually forbid redistribution.
 
 ## Usage
 
 ```text
 $ python -m trading_assistant
 ==============================================================
-  TRADING ASSISTANT v0.1.0  |  PAPER TRADING ONLY
+  TRADING ASSISTANT v0.1.0  |  SIMULATED TRADING ONLY
   Educational research tool. Not financial advice.
 ==============================================================
 
@@ -211,14 +235,17 @@ TRADING CANDIDATES (source: synthetic; 8/8 symbols passed the liquidity scan)
 
 Typical sessions:
 
-- `2` then `9` → `1`: rank candidates, then draft a paper order for the best
-  one. All risk figures are shown and the draft is saved.
-- `3` → `golf`: evidence, ten-component score breakdown, risk checks and a chart.
+- `11` → `ENABLE`, then `2`, then `9` → `1` → `market` → `YES`: rank the
+  candidates and place a simulated bracket order for the best one. Every risk
+  figure is shown before you confirm.
+- `8`: see the simulated account. `A` advances the simulation to the latest
+  data; `R` → `RESET` starts over.
+- `10` → `1`: the order's status history and its simulated fills.
+- `3` → `golf`: evidence, the nine-component score breakdown, risk checks and a chart.
 - `6` → `1` → `1d`: compare every strategy across train, validation and test.
-- `6` → `2` → `1d` → `3`: a parameter experiment for the MA crossover.
 
-Charts are saved under `output/charts/` and results in `data/trading_assistant.db`
-(both git-ignored).
+Charts are saved under `output/charts/`, and results and the simulated account
+in `data/trading_assistant.db` (both git-ignored).
 
 ## Methodology
 
@@ -229,12 +256,13 @@ Each topic has a detailed document:
 | Data | One provider interface; validation drops bad rows and never forward-fills prices | [docs/data.md](docs/data.md) |
 | Indicators | Trailing windows only; NaN until a full window; formulas for all twelve indicators | [docs/indicators.md](docs/indicators.md) |
 | Strategies | Breakout above resistance, bull flag, opening range breakout, EMA 9/21 crossover, volume spike, VWAP reclaim | [docs/patterns_and_scoring.md](docs/patterns_and_scoring.md) |
-| Scoring | Ten documented 0–100 components with configurable weights; unavailable data excluded rather than guessed | [docs/patterns_and_scoring.md](docs/patterns_and_scoring.md) |
+| Scoring | Nine documented 0–100 components with configurable weights; unavailable data excluded rather than guessed | [docs/patterns_and_scoring.md](docs/patterns_and_scoring.md) |
 | Claude | Advisory only, schema-validated, numeric cross-check, one retry | [docs/claude_integration.md](docs/claude_integration.md) |
 | Risk | Size = min(risk budget, per-stock exposure, total exposure, daily-loss room); hard rejections | [docs/risk_management.md](docs/risk_management.md) |
 | Backtesting | Next-bar-open entry, stop-first on ambiguous bars, commissions, slippage, fees | [docs/backtesting.md](docs/backtesting.md) |
 | Validation | Chronological 60/20/20 split, select on validation, test once, multiple-testing warnings | [docs/backtesting.md](docs/backtesting.md) |
-| Storage and orders | SQLite schema; the seven order-safety rules | [docs/storage_and_orders.md](docs/storage_and_orders.md) |
+| Simulated broker | Fill rules, partial fills, accounting, safety rules, advance and reset | [docs/paper_trading.md](docs/paper_trading.md) |
+| Storage | SQLite schema (version 2) and migration | [docs/storage_and_orders.md](docs/storage_and_orders.md) |
 
 **Indicator formulas (summary).**
 
@@ -257,10 +285,37 @@ benchmark.
 
 **Risk management.** Each trade risks at most `RISK_PER_TRADE_PCT` of equity at
 its stop, within per-stock and total exposure caps. Worst-case daily losses
-(including the open risk of existing positions) stay within
+(including the open risk of existing simulated positions) stay within
 `MAX_DAILY_LOSS_PCT`. Trades are refused at the position limit, for symbols
-already held, or below `MIN_RISK_REWARD`. Nothing here takes Claude's
-confidence as an input.
+already held, or below `MIN_RISK_REWARD`. Sizing uses the simulated account's
+real state, and nothing here takes Claude's confidence as an input.
+
+## Simulated broker assumptions
+
+The simulated broker has no live feed. It fills orders against the historical
+bars you have, and it moves forward only when you place an order or
+**advance** the simulation (menu 8). After every evaluation it prints a line
+like `Simulation evaluated through bars up to 2026-12-04 (1d).`
+
+- **Fills use the latest available bar.** A **market entry fills at the latest
+  close plus slippage**. A limit entry fills there only if that close is at or
+  below the limit; otherwise it stays working until newer bars reach the limit.
+  **This is optimistic**: a real order placed after that bar would fill at a
+  later price the data does not contain.
+- **Stops and targets are checked only on bars after the fill.** The bar that
+  fills an entry is never used to test the stop or target.
+- If one bar touches both stop and target, **the stop is assumed first**. Gaps
+  fill at the open: worse for stops, better for targets. Stops pay slippage;
+  targets are limit fills.
+- **Partial fills.** A bar fills at most 10% of its volume, and the rest stays
+  working.
+- **Costs.** Every fill pays commission and fees (the backtester's cost model).
+- Cash, positions, realized and unrealized P&L, equity history and every fill
+  are stored in SQLite and survive restarts.
+- No queue position, market impact, halts, shorting, margin or corporate
+  actions; positions are held until the stop or target.
+
+Details: [docs/paper_trading.md](docs/paper_trading.md).
 
 ## Screenshots
 
@@ -279,15 +334,17 @@ errors of zero. There is no real edge to find.
 ## Testing and quality
 
 ```bash
-pytest                                  # 339 tests; no IBKR or Anthropic credentials needed
+pytest                                  # 370 tests; no credentials or internet needed
 ruff check . && ruff format --check .   # lint and formatting
 mypy                                    # strict type checking (src, tests, scripts)
 python scripts/scan_secrets.py --history
 ```
 
-- All Anthropic and broker interactions are mocked. Tests never touch the
-  network, a real account or the project directory (each runs in a temporary
-  folder).
+- All Claude calls are mocked. Tests never touch the network and never write
+  into the project directory (each runs in a temporary folder).
+- The simulated broker is tested on hand-built bars with exact expected fills:
+  market and limit fills, working orders, partial fills, stops, targets,
+  stop-first, gaps, rejections, risk-limit refusals, persistence and reset.
 - Quantitative tests include hand-computed values, independent loop-based
   reference implementations, truncation-invariance (no look-ahead) checks for
   indicators, patterns and backtests, and randomized risk-limit properties.
@@ -300,49 +357,58 @@ Built in stages; see [PROGRESS.md](PROGRESS.md) for the log, separating what is
 **verified** from what is only **implemented**.
 
 - Verified: data layer, indicators, patterns, scoring, risk, backtesting,
-  research, storage, charts, and the menu (with mocked Claude and broker).
+  research, storage, charts, the simulated broker, and the menu (with Claude
+  mocked).
 - Implemented, not yet verified live: the Claude integration needs credentials
-  (one real call via `scripts/check_claude_analysis.py`), and paper-order
-  submission is tested against a fake broker only.
-- Deferred: the Interactive Brokers integration (Stage 2B).
+  (one real call via `scripts/check_claude_analysis.py`).
+- Deferred: a script to download free historical daily data into the CSV
+  layout (Stage 2C).
 
 ## Limitations
 
 - **Data.** The synthetic data is a random walk and shows no edge by
-  construction. CSV quality is the user's responsibility. A fixed watchlist
-  carries **survivorship bias**. No holiday calendar.
+  construction. CSV quality, split adjustment and time zones are the
+  supplier's responsibility. A fixed watchlist carries **survivorship bias**.
+  There is no holiday calendar and no bid-ask spread data.
+- **Simulated fills.** Optimistic, as described above: fills use the latest
+  available bar, and there is no market impact beyond a volume cap.
 - **Backtests.** Bar data only: the intrabar order is unknown (the stop is
-  assumed first). There are no partial fills, market impact or halts, and
+  assumed first). There are no partial fills or halts in backtests, and
   slippage is a constant. Past performance on one dataset does not make a
   strategy profitable.
 - **Scoring.** The curves and weights are judgement-based heuristics, not
   fitted or validated. Scores are not probabilities.
 - **Claude.** The cross-check verifies numbers, not reasoning. Analyses are
   subjective.
-- **Scope.** Long trades only. No IBKR connection yet: the account is assumed
-  flat at `ACCOUNT_EQUITY`, and there is no spread filter.
+- **Scope.** Long trades only.
 
 ## Security
 
+- **No real trading.** No brokerage code path exists. A test fails if any
+  module imports a broker SDK or networking library, and `OrderManager` refuses
+  any broker that is not the in-program simulation, before the confirmation
+  prompt and again immediately before placing.
+- Simulated order entry is off by default, and every simulated order needs a
+  typed `YES` and a passing risk re-check.
 - No secrets in code or Git. `.env` is git-ignored, `.env.example` holds
   placeholders only, and the API key is a `SecretStr` that never appears in
   output, logs or errors.
 - `scripts/scan_secrets.py` checks tracked files, staged changes and the full
   history. It runs before every push and in CI.
-- Paper trading only. Live IBKR ports are always refused, account IDs must start
-  with `DU`, order entry is off by default, and every order needs a typed `YES`
-  plus a second paper-account check just before sending.
 - Claude has no tools and cannot reach the order code. Its numbers are never
   trusted without verification.
 - Ticker symbols are validated against a strict pattern, which also prevents
   path traversal in the CSV provider.
-- Generated databases, logs and charts are git-ignored.
+- Generated databases, logs, charts and any downloaded market data are
+  git-ignored.
 
 ## Future improvements
 
-- Interactive Brokers integration (Stage 2B): live data, scanner subscriptions,
-  account state, spread filters and paper order routing.
+- A download script for free historical daily data into the CSV layout
+  (Stage 2C, deferred).
 - Time-of-day-adjusted intraday scanning and short setups.
+- A more conservative fill option for the simulated broker (next bar's open for
+  market entries).
 - Walk-forward analysis, Monte Carlo resampling of trades and multiple-testing
   corrections (for example a deflated Sharpe ratio).
 - A Streamlit dashboard on top of the existing core modules.
@@ -352,10 +418,11 @@ Built in stages; see [PROGRESS.md](PROGRESS.md) for the log, separating what is
 ## Disclaimer
 
 This software is for **education and research only**. It is **not financial
-advice**, and it makes no recommendation to buy or sell any security. Trading
-involves substantial risk of loss. Backtested and simulated results have
-inherent limitations and do not guarantee future performance. Use paper trading
-only. The authors accept no liability for any use of this software.
+advice**, makes no recommendation to buy or sell any security, and **cannot
+place real trades**: all orders are simulated. Trading involves substantial
+risk of loss. Backtested and simulated results have inherent limitations and do
+not guarantee future performance. The authors accept no liability for any use
+of this software.
 
 ## License
 

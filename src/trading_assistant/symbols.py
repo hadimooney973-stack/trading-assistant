@@ -1,6 +1,6 @@
 """Ticker symbol validation shared by configuration and data providers.
 
-Symbols end up in file paths (CSV provider) and broker requests, so they are
+Symbols end up in file paths (CSV provider) and database records, so they are
 validated against a strict allow-list pattern. This rules out path traversal such
 as ``../secrets`` and keeps symbols in one canonical upper-case form.
 """

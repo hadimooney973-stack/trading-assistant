@@ -56,7 +56,7 @@ are **not probabilities** and are not statistically validated.
 
 ## Scoring
 
-Each setup is scored on ten components. Every component maps a raw input to
+Each setup is scored on nine components. Every component maps a raw input to
 0–100 with a piecewise-linear curve: linear between the listed points, flat
 beyond the ends.
 
@@ -70,7 +70,6 @@ beyond the ends.
 | support_resistance | Room to the nearest resistance or swing high above entry, in ATR (none within lookback: treated as 3) | 0→0, 1→40, 3→100 | 0.10 |
 | risk_reward | Effective R/R: target capped at that overhead level | 0.5→0, 1→30, 2→100 | 0.15 |
 | liquidity | log10(average daily dollar volume) | 6 ($1M)→0, 7→50, 8 ($100M)→100 | 0.10 |
-| spread | Bid-ask spread, % of price | 0.02→100, 0.10→70, 0.50→0 | 0.05 |
 | historical_performance | Backtest expectancy (R per trade), ≥ 30 trades | −0.25→0, 0→40, 0.25→80, 0.5→100 | 0.05 |
 
 **Total** = weighted mean of the **available** components:
@@ -83,7 +82,6 @@ score, weight, availability and explanation) is stored on the
 `ScoredCandidate` for auditing:
 
 - VWAP distance is unavailable on daily bars.
-- Spread is unavailable until live quotes (IBKR, Stage 2B).
 - Historical performance comes from backtesting the pattern on the watchlist
   (`candidates.strategy_history`); it is unavailable below 30 trades and is past,
   in-sample performance, not a forecast.

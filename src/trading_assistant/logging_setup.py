@@ -2,7 +2,7 @@
 
 Log lines use a ``key=value`` layout so they are easy to grep and parse. Callers
 write an event name followed by key=value pairs, for example
-``logger.info("ibkr_connected host=%s port=%s", host, port)``. Secrets must never
+``logger.info("scan_complete provider=%s symbols=%d", name, count)``. Secrets must never
 be passed to a logger; configuration holds them as ``SecretStr``.
 
 Full logs go to a file (``LOG_FILE``, git-ignored); only warnings and errors

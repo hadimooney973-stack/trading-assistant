@@ -23,7 +23,6 @@ PATTERNS: dict[str, re.Pattern[str]] = {
     "GitHub token": re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
     "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     "Private key block": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    "Live IBKR account ID": re.compile(r"\bU\d{6,8}\b"),
     "Assigned secret": re.compile(
         r"(?i)\b(api_key|apikey|secret|password|passwd|token)\b\s*[:=]\s*['\"]?"
         r"(?!your-|<|\$|os\.|env|none|null|false|true|\"\"|'')[A-Za-z0-9_\-/+]{16,}"

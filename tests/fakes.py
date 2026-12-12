@@ -1,4 +1,4 @@
-"""Test doubles. No real broker or network is ever used in tests."""
+"""Test doubles. No network is ever used in tests, and there is no real broker."""
 
 from __future__ import annotations
 
@@ -17,15 +17,18 @@ from trading_assistant.risk_management import Position
 
 @dataclass
 class FakeBroker(Broker):
-    """A scriptable in-memory broker.
+    """A scriptable in-memory broker for failure injection.
 
-    ``account_ids`` is consumed one value per ``account_id()`` call (the last
-    value repeats), so tests can switch accounts between checks.
-    ``connected_sequence`` works the same way for ``is_connected()``.
+    ``connected_sequence`` and ``simulated_sequence`` are consumed one value per
+    call (the last value repeats), so tests can change the answers between the
+    checks made before the confirmation prompt and the re-check just before an
+    order is placed. ``simulated_sequence=[False]`` models a non-simulated broker,
+    which must always be refused.
     """
 
-    account_ids: list[str] = field(default_factory=lambda: ["DU1234567"])
+    account_ids: list[str] = field(default_factory=lambda: ["SIM-TEST"])
     connected_sequence: list[bool] = field(default_factory=lambda: [True])
+    simulated_sequence: list[bool] = field(default_factory=lambda: [True])
     equity: float = 100_000.0
     positions: tuple[Position, ...] = ()
     daily_pnl: float = 0.0
@@ -45,6 +48,9 @@ class FakeBroker(Broker):
 
     def is_connected(self) -> bool:
         return bool(self._next(self.connected_sequence, "connected_sequence"))
+
+    def is_simulated(self) -> bool:
+        return bool(self._next(self.simulated_sequence, "simulated_sequence"))
 
     def account_id(self) -> str:
         return str(self._next(self.account_ids, "account_ids"))

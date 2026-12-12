@@ -1,12 +1,12 @@
-# Storage and paper orders
+# Storage and orders
 
 ## Storage (`storage.py`)
 
 SQLite via the standard library, at `DATABASE_PATH` (default
-`data/trading_assistant.db`, git-ignored because it can contain
-account-specific data). Foreign keys are enforced; every row has a UTC
-`created_at`; nested data is JSON, and fields used for filtering and comparison
-are real columns.
+`data/trading_assistant.db`, git-ignored). Foreign keys are enforced, every row
+has a UTC `created_at`, and nested data is stored as JSON. Fields used for
+filtering and comparison are real columns. The schema is versioned (currently
+2). Older databases are migrated in place, and nothing is deleted.
 
 | Table | Contents | Written by |
 |-------|----------|-----------|
@@ -18,55 +18,25 @@ are real columns.
 | `strategy_configs` | Distinct backtest configurations (deduplicated by content) | Menus 5, 6 |
 | `backtest_runs`, `backtest_trades` | Metrics and every trade, labelled (e.g. `comparison:test`) | Menus 5, 6 |
 | `experiments` | Full parameter-research reports | Menu 6 |
-| `orders`, `order_events` | Paper orders and an append-only status history | Menu 9 |
+| `orders`, `order_events` | Simulated orders (with timeframe) and an append-only status history | Menu 9 (statuses updated by 8 and 10) |
+| `sim_state` | Simulated account settings: starting cash, order-entry switch | Simulated broker, Settings |
+| `sim_orders`, `sim_fills` | The simulated broker's brackets and every simulated fill | Simulated broker |
+| `sim_account_history` | Cash, equity, realized and unrealized P&L at every evaluation | Simulated broker |
 
-Menu 7 compares stored backtests and shows their trades; menu 10 shows orders
-and their event history. A database error is logged and the menu carries on
-without saving, so storage problems never block analysis.
+Menu 7 compares stored backtests and shows their trades, and menu 10 shows
+simulated orders, their status history and fills. A database error is logged
+and the menu carries on without saving, so storage problems never block
+analysis.
 
-## Paper orders (`orders.py`)
+## Orders (`orders.py`)
 
-Orders are built against an abstract `Broker` (connect status, account ID,
-account snapshot, place bracket, order status, cancel). Interactive Brokers
-implements it in Stage 2B. Tests use a scriptable `FakeBroker`.
+`orders.py` defines the order models (`OrderDraft`, `OrderUpdate`,
+`AccountSnapshot`), the statuses, the `Broker` interface and `OrderManager`,
+which enforces the safety rules. The only `Broker` implementation is the
+in-program simulated broker. Its fill rules, accounting and the safety-rule
+table are in [paper_trading.md](paper_trading.md).
 
-### Drafting (menu 9)
-
-1. Pick one of the latest stored candidates (from menu 2 or 3).
-2. The trade is sized and checked by `risk_management.assess_trade` against
-   the broker's live account (or a flat account with `ACCOUNT_EQUITY` when no
-   broker is connected). Every calculation is displayed.
-3. If approved, a **bracket** order is drafted (limit entry at the planned
-   entry, protective stop, profit target) and its summary shown: symbol,
-   direction, entry, stop-loss, target, quantity, estimated maximum loss,
-   estimated potential profit, reward/risk.
-4. The draft is saved with status `draft`.
-
-### Submission rules (enforced in `OrderManager.submit`, not in the UI)
-
-| # | Rule | Failure result |
-|---|------|----------------|
-| 1 | `IBKR_ENABLE_ORDERS=true` (default false: read-only) | Refused |
-| 2 | Broker connected | Refused |
-| 3 | Account ID starts with `DU` (IBKR paper) | Refused |
-| 4 | Risk re-check against the live account still approves the drafted quantity | Refused |
-| 5 | The user types exactly `YES` (case-sensitive; surrounding spaces ignored) | Nothing sent |
-| 6 | Connection and `DU` account re-verified **immediately before** sending | Refused |
-| 7 | Bracket placed; broker rejection recorded as `rejected` | Recorded |
-
-There is no option that enables live trading or skips the `DU` check. Claude
-cannot reach this code: the analyst module does not import `orders` (checked by
-a test that parses its imports), and Claude receives no tools.
-
-### Statuses and partial fills
-
-`draft → submitted → partially_filled → filled`, or `cancelled` / `rejected`.
-Every change is appended to `order_events` with the filled quantity. A
-partially filled order can be refreshed or have its unfilled remainder
-cancelled. The filled part stays protected by its bracket stop.
-
-### Before Stage 2B
-
-There is no broker, so menu 9 drafts and saves orders and states why they were
-not submitted. Menu 8 reports "IBKR not connected" and counts local drafts. The
-full submission path is verified only with the fake broker in automated tests.
+Tests also use `tests/fakes.py::FakeBroker`, a scriptable in-memory broker
+that injects failures: it disconnects, rejects orders, reports a non-simulated
+broker, or scripts partial fills. These failure paths are therefore verified
+independently of the simulation itself.

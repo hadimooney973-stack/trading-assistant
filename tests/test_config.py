@@ -24,9 +24,7 @@ FAKE_KEY = "sk-test-not-a-real-key-123456"
 def test_defaults_are_safe() -> None:
     settings = load_settings({})
     assert settings.data_source is DataSource.SYNTHETIC
-    assert settings.ibkr.port == 7497
-    assert settings.ibkr.enable_orders is False
-    assert settings.ibkr.allow_custom_paper_port is False
+    assert settings.paper.orders_enabled is False  # simulated order entry off by default
     assert settings.anthropic.is_configured is False
 
 
@@ -35,8 +33,7 @@ def test_reads_values_from_env() -> None:
         {
             "DATA_SOURCE": "CSV",
             "CSV_DATA_DIR": "my/csv",
-            "IBKR_PORT": "4002",
-            "IBKR_CLIENT_ID": "7",
+            "PAPER_ORDERS_ENABLED": "true",
             "ANTHROPIC_API_KEY": FAKE_KEY,
             "ANTHROPIC_MODEL": "some-model-id",
             "ACCOUNT_EQUITY": "25000",
@@ -46,27 +43,11 @@ def test_reads_values_from_env() -> None:
     )
     assert settings.data_source is DataSource.CSV
     assert settings.csv_data_dir == Path("my/csv")
-    assert settings.ibkr.port == 4002
-    assert settings.ibkr.client_id == 7
+    assert settings.paper.orders_enabled is True
     assert settings.anthropic.is_configured is True
     assert settings.risk.account_equity == 25_000
     assert settings.risk.risk_per_trade_pct == 0.5
     assert settings.log_level == "DEBUG"
-
-
-@pytest.mark.parametrize("port", ["7496", "4001"])
-def test_live_ports_always_rejected(port: str) -> None:
-    with pytest.raises(ConfigError, match="live-trading port"):
-        load_settings({"IBKR_PORT": port, "IBKR_ALLOW_CUSTOM_PAPER_PORT": "true"})
-
-
-def test_custom_port_requires_explicit_opt_in() -> None:
-    with pytest.raises(ConfigError, match="IBKR_ALLOW_CUSTOM_PAPER_PORT"):
-        load_settings({"IBKR_PORT": "7500"})
-    settings = load_settings({"IBKR_PORT": "7500", "IBKR_ALLOW_CUSTOM_PAPER_PORT": "true"})
-    assert settings.ibkr.port == 7500
-    # The opt-in changes nothing about order entry.
-    assert settings.ibkr.enable_orders is False
 
 
 def test_invalid_data_source_rejected() -> None:
@@ -74,9 +55,17 @@ def test_invalid_data_source_rejected() -> None:
         load_settings({"DATA_SOURCE": "yahoo"})
 
 
-def test_ibkr_data_source_is_accepted_by_config() -> None:
-    # Availability is decided by the data layer; config must not crash.
-    assert load_settings({"DATA_SOURCE": "ibkr"}).data_source is DataSource.IBKR
+@pytest.mark.parametrize("value", ["ibkr", "broker", "live"])
+def test_only_local_data_sources_exist(value: str) -> None:
+    # There is no brokerage data source; anything but synthetic or csv is an error.
+    with pytest.raises(ConfigError, match="DATA_SOURCE"):
+        load_settings({"DATA_SOURCE": value})
+
+
+def test_former_broker_variables_are_ignored() -> None:
+    settings = load_settings({"IBKR_PORT": "7496", "IBKR_ENABLE_ORDERS": "true"})
+    assert settings.paper.orders_enabled is False
+    assert not hasattr(settings, "ibkr")
 
 
 @pytest.mark.parametrize(
@@ -87,7 +76,7 @@ def test_ibkr_data_source_is_accepted_by_config() -> None:
         ("MAX_OPEN_POSITIONS", "0"),
         ("MAX_DAILY_LOSS_PCT", "0"),
         ("MAX_POSITION_EXPOSURE_PCT", "150"),
-        ("IBKR_PORT", "not-a-number"),
+        ("SYNTHETIC_SEED", "not-a-number"),
         ("LOG_LEVEL", "LOUD"),
     ],
 )
@@ -97,8 +86,8 @@ def test_invalid_values_name_the_variable(name: str, value: str) -> None:
 
 
 def test_invalid_boolean_rejected() -> None:
-    with pytest.raises(ConfigError, match="IBKR_ENABLE_ORDERS"):
-        load_settings({"IBKR_ENABLE_ORDERS": "maybe"})
+    with pytest.raises(ConfigError, match="PAPER_ORDERS_ENABLED"):
+        load_settings({"PAPER_ORDERS_ENABLED": "maybe"})
 
 
 def test_placeholders_and_blanks_are_treated_as_unset() -> None:
@@ -123,7 +112,7 @@ def test_api_key_never_appears_in_output() -> None:
 def test_error_messages_do_not_echo_values() -> None:
     secret_like = "sk-oops-secret-value"
     with pytest.raises(ConfigError) as info:
-        load_settings({"ANTHROPIC_API_KEY": FAKE_KEY, "IBKR_PORT": secret_like})
+        load_settings({"ANTHROPIC_API_KEY": FAKE_KEY, "SYNTHETIC_SEED": secret_like})
     assert secret_like not in str(info.value)
     assert FAKE_KEY not in str(info.value)
 
@@ -136,10 +125,11 @@ def test_env_example_contains_only_placeholders() -> None:
         if line.strip() and not line.startswith("#")
     )
     assert values["ANTHROPIC_API_KEY"].startswith("your-")
-    assert values["IBKR_ENABLE_ORDERS"] == "false"
+    assert values["PAPER_ORDERS_ENABLED"] == "false"
+    assert not any(key.startswith("IBKR") for key in values)
     # The example file must itself be a valid, safe configuration.
     settings = load_settings(values)
-    assert settings.ibkr.port in {7497, 4002}
+    assert settings.paper.orders_enabled is False
     assert settings.anthropic.api_key is None
 
 
@@ -161,22 +151,22 @@ def test_quit_and_invalid_choice() -> None:
     assert "Invalid choice" in out[-1]
 
 
-def test_account_item_reports_ibkr_not_connected() -> None:
+def test_account_item_shows_simulated_account() -> None:
     out: list[str] = []
-    assert handle_choice("8", Settings(), out.append) is True
-    assert "IBKR not connected" in out[-1]
+    assert handle_choice("8", Settings(), out.append, lambda _p: "") is True
+    assert any("SIMULATED PAPER ACCOUNT" in line for line in out)
 
 
 def test_settings_view_masks_secret() -> None:
     out: list[str] = []
     settings = load_settings({"ANTHROPIC_API_KEY": FAKE_KEY})
-    handle_choice("11", settings, out.append)
+    handle_choice("11", settings, out.append, lambda _p: "")
     assert FAKE_KEY not in out[-1]
     assert "Anthropic API key" in out[-1]
 
 
 def test_run_loop_until_quit() -> None:
-    inputs = iter(["1", "11", "12"])
+    inputs = iter(["1", "11", "", "12"])  # "" answers the Settings toggle prompt
     out: list[str] = []
     run(Settings(), input_fn=lambda _prompt: next(inputs), output=out.append)
     assert out[-1] == "Goodbye."
@@ -188,7 +178,7 @@ def test_run_loop_handles_end_of_input() -> None:
 
     out: list[str] = []
     run(Settings(), input_fn=no_input, output=out.append)
-    assert "PAPER TRADING ONLY" in out[0]
+    assert "SIMULATED TRADING ONLY" in out[0]
 
 
 # --- Stage 2A settings --------------------------------------------------------

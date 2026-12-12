@@ -1,20 +1,22 @@
-"""Paper-order drafting and guarded submission through a ``Broker`` interface.
+"""Order models, the ``Broker`` interface, and guarded simulated-order submission.
 
-PAPER TRADING ONLY. :class:`OrderManager` enforces every safety rule itself,
+NO REAL TRADING. The only broker is the in-program simulated broker
+(``sim_broker.py``). :class:`OrderManager` enforces every safety rule itself,
 whatever the UI does:
 
-1. Order entry must be enabled (``IBKR_ENABLE_ORDERS=true``; off by default).
-2. A broker must be connected and its account ID must start with ``DU``
-   (an IBKR paper account). Anything else is refused.
-3. The trade is re-checked against the risk limits using the broker's current
-   account state; it must still be approved at the drafted quantity.
+1. Simulated order entry must be enabled (``PAPER_ORDERS_ENABLED``, off by
+   default; it can be switched on in Settings).
+2. The broker must declare itself simulated (``is_simulated()``). Any other
+   broker is refused, so a real-broker code path cannot be added by accident.
+3. The trade is re-checked against the risk limits using the simulated
+   account's current state; it must still be approved at the drafted quantity.
 4. The user must type exactly ``YES``.
-5. Immediately before placing the order, the connection and the ``DU`` account
-   are verified again.
+5. Immediately before placing the order, the broker is verified again to be
+   connected and simulated.
 6. The order is a bracket: entry plus a protective stop and a profit target.
 
 Claude never reaches this module: it has no tools, and nothing here takes its
-output as input. Live trading is unsupported and no option enables it.
+output as input.
 """
 
 from __future__ import annotations
@@ -28,7 +30,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from trading_assistant.config import IBKRSettings, RiskSettings
+from trading_assistant.config import RiskSettings
+from trading_assistant.data_provider import BarSize
 from trading_assistant.risk_management import (
     AccountState,
     Position,
@@ -43,21 +46,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CONFIRMATION_WORD = "YES"
-PAPER_ACCOUNT_PREFIX = "DU"
 
 
 class OrderStatus(StrEnum):
-    """Lifecycle of the entry order of a bracket."""
+    """Lifecycle of a bracket order.
+
+    ``filled`` means the entry is fully filled and the stop and target are
+    working; ``closed`` means the position has exited at its stop or target.
+    """
 
     DRAFT = "draft"
     SUBMITTED = "submitted"
     PARTIALLY_FILLED = "partially_filled"
     FILLED = "filled"
+    CLOSED = "closed"
     CANCELLED = "cancelled"
     REJECTED = "rejected"
 
 
-TERMINAL_STATUSES = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
+TERMINAL_STATUSES = frozenset({OrderStatus.CLOSED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
 
 
 class EntryType(StrEnum):
@@ -82,6 +89,7 @@ class OrderDraft(BaseModel):
     max_loss: float = Field(ge=0)
     potential_profit: float
     risk_reward: float
+    timeframe: BarSize = BarSize.DAY_1
     source: str = ""
 
     @model_validator(mode="after")
@@ -93,7 +101,13 @@ class OrderDraft(BaseModel):
         return self
 
     @classmethod
-    def from_assessment(cls, assessment: TradeRiskAssessment, source: str = "") -> OrderDraft:
+    def from_assessment(
+        cls,
+        assessment: TradeRiskAssessment,
+        source: str = "",
+        timeframe: BarSize = BarSize.DAY_1,
+        entry_type: EntryType = EntryType.LIMIT,
+    ) -> OrderDraft:
         """Draft from an approved risk assessment (the only way to get a quantity)."""
         if not assessment.approved or assessment.quantity < 1:
             raise OrderSafetyError(
@@ -109,6 +123,8 @@ class OrderDraft(BaseModel):
             max_loss=assessment.potential_loss,
             potential_profit=assessment.potential_profit,
             risk_reward=assessment.risk_reward,
+            timeframe=timeframe,
+            entry_type=entry_type,
             source=source,
         )
 
@@ -116,6 +132,7 @@ class OrderDraft(BaseModel):
         """Everything shown before submission (CLAUDE.md 6.9)."""
         return {
             "Symbol": self.symbol,
+            "Bars": self.timeframe.value,
             "Direction": self.direction.upper(),
             "Entry": f"{self.entry_type.value} {self.entry_price:,.2f}",
             "Stop-loss": f"{self.stop_loss:,.2f}",
@@ -138,7 +155,7 @@ class BrokerOrderIds(BaseModel):
 
 
 class OrderUpdate(BaseModel):
-    """Status of the entry order as reported by the broker."""
+    """Status of a bracket as reported by the (simulated) broker."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -149,7 +166,7 @@ class OrderUpdate(BaseModel):
 
 
 class AccountSnapshot(BaseModel):
-    """Account state reported by the broker."""
+    """Account state reported by the (simulated) broker."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -164,17 +181,27 @@ class AccountSnapshot(BaseModel):
 
 
 class Broker(ABC):
-    """What order submission needs from a broker. IBKR implements it in Stage 2B."""
+    """What order placement needs from a broker.
+
+    The only implementation in this project is the in-program
+    :class:`trading_assistant.sim_broker.SimulatedBroker`. There is no code
+    path to a real brokerage, and :class:`OrderManager` refuses any broker whose
+    :meth:`is_simulated` is not ``True``.
+    """
 
     name: str = "broker"
 
     @abstractmethod
     def is_connected(self) -> bool:
-        """True while a session to the broker is open."""
+        """True while the broker can accept orders."""
+
+    @abstractmethod
+    def is_simulated(self) -> bool:
+        """True only for an in-program simulation (never for a real brokerage)."""
 
     @abstractmethod
     def account_id(self) -> str:
-        """The connected account's ID (paper accounts start with ``DU``)."""
+        """Identifier of the (simulated) account."""
 
     @abstractmethod
     def account_snapshot(self) -> AccountSnapshot:
@@ -182,25 +209,19 @@ class Broker(ABC):
 
     @abstractmethod
     def place_bracket(self, draft: OrderDraft) -> BrokerOrderIds:
-        """Place entry + stop + target. Raise on rejection by the broker."""
+        """Place entry + stop + target. Raise on rejection."""
 
     @abstractmethod
     def order_status(self, ids: BrokerOrderIds) -> OrderUpdate:
-        """Current status of the entry order."""
+        """Current status of the bracket."""
 
     @abstractmethod
     def cancel(self, ids: BrokerOrderIds) -> None:
-        """Cancel whatever part of the bracket is still working."""
+        """Cancel whatever part of the entry is still working."""
 
 
 class OrderSafetyError(Exception):
     """An order was refused by a safety rule. The message says which."""
-
-
-def is_paper_account(account_id: str) -> bool:
-    """True only for IBKR paper account IDs (``DU...``)."""
-    cleaned = account_id.strip().upper()
-    return len(cleaned) > len(PAPER_ACCOUNT_PREFIX) and cleaned.startswith(PAPER_ACCOUNT_PREFIX)
 
 
 class SubmissionResult(BaseModel):
@@ -219,58 +240,58 @@ ConfirmFn = Callable[[str], str]
 
 
 class OrderManager:
-    """Drafts, submits and tracks paper orders under the safety rules."""
+    """Drafts, places and tracks simulated orders under the safety rules."""
 
     def __init__(
         self,
         broker: Broker | None,
-        ibkr: IBKRSettings,
+        orders_enabled: bool,
         risk: RiskSettings,
         storage: Storage | None = None,
     ) -> None:
         self.broker = broker
-        self.ibkr = ibkr
+        self.orders_enabled = orders_enabled
         self.risk = risk
         self.storage = storage
 
     # --- Checks ---------------------------------------------------------------
 
     def submission_blockers(self) -> list[str]:
-        """Reasons submission is impossible right now (empty = allowed to ask)."""
+        """Reasons placement is impossible right now (empty = allowed to ask)."""
         problems = []
-        if not self.ibkr.enable_orders:
-            problems.append("order entry is disabled (set IBKR_ENABLE_ORDERS=true to allow)")
+        if not self.orders_enabled:
+            problems.append("simulated order entry is disabled (enable it in Settings, menu 11)")
         if self.broker is None:
-            problems.append("IBKR not connected (broker support arrives in Stage 2B)")
+            problems.append("no simulated broker is available")
+            return problems
+        if not self.broker.is_simulated():
+            problems.append("only the in-program simulated broker is allowed; order refused")
             return problems
         if not self.broker.is_connected():
-            problems.append("the broker is not connected")
-            return problems
-        if not is_paper_account(self.broker.account_id()):
-            problems.append(
-                "connected account is not a paper account (ID must start with DU); "
-                "order execution is refused"
-            )
+            problems.append("the simulated broker is not available")
         return problems
 
     def account_state(self) -> AccountState:
-        """Live account state if a paper broker is connected, else a flat account."""
-        if self.broker is not None and self.broker.is_connected():
-            snapshot = self.broker.account_snapshot()
-            if is_paper_account(snapshot.account_id):
-                return snapshot.to_account_state()
+        """The simulated account's state, or a flat account if there is none."""
+        broker = self.broker
+        if broker is not None and broker.is_simulated() and broker.is_connected():
+            return broker.account_snapshot().to_account_state()
         return AccountState.flat(self.risk)
 
     # --- Drafting -------------------------------------------------------------
 
     def draft(
-        self, proposal: TradeProposal, source: str = ""
+        self,
+        proposal: TradeProposal,
+        source: str = "",
+        timeframe: BarSize = BarSize.DAY_1,
+        entry_type: EntryType = EntryType.LIMIT,
     ) -> tuple[TradeRiskAssessment, OrderDraft | None]:
-        """Assess a proposal and, if approved, build a draft (not saved, not sent)."""
+        """Assess a proposal and, if approved, build a draft (not saved, not placed)."""
         assessment = assess_trade(proposal, self.account_state(), self.risk)
         if not assessment.approved:
             return assessment, None
-        return assessment, OrderDraft.from_assessment(assessment, source)
+        return assessment, OrderDraft.from_assessment(assessment, source, timeframe, entry_type)
 
     def save_draft(self, draft: OrderDraft) -> int | None:
         """Persist a draft with status DRAFT."""
@@ -278,16 +299,16 @@ class OrderManager:
             return None
         return self.storage.save_order(draft, OrderStatus.DRAFT, "draft created")
 
-    # --- Submission -----------------------------------------------------------
+    # --- Placement ------------------------------------------------------------
 
     def submit(
         self, draft: OrderDraft, confirm: ConfirmFn, order_id: int | None = None
     ) -> SubmissionResult:
-        """Submit ``draft`` after every safety check and an explicit ``YES``."""
+        """Place ``draft`` with the simulated broker after every check and a typed ``YES``."""
         blockers = self.submission_blockers()
         broker = self.broker
         if blockers or broker is None:
-            return self._refused(order_id, "; ".join(blockers) or "IBKR not connected")
+            return self._refused(order_id, "; ".join(blockers) or "no simulated broker")
 
         recheck = assess_trade(
             TradeProposal(
@@ -312,23 +333,26 @@ class OrderManager:
 
         account = broker.account_id()
         answer = confirm(
-            f"Submit this PAPER order to account {account}? Type {CONFIRMATION_WORD} to submit: "
+            f"Place this SIMULATED order in account {account}? "
+            f"Type {CONFIRMATION_WORD} to place it: "
         )
         if answer.strip() != CONFIRMATION_WORD:
-            self._event(order_id, OrderStatus.DRAFT, "not confirmed; nothing was sent")
+            self._event(order_id, OrderStatus.DRAFT, "not confirmed; nothing was placed")
             return SubmissionResult(
-                submitted=False, status=OrderStatus.DRAFT, message="not confirmed; nothing was sent"
+                submitted=False,
+                status=OrderStatus.DRAFT,
+                message="not confirmed; nothing was placed",
             )
 
-        # Re-verify paper status immediately before sending.
-        if not broker.is_connected() or not is_paper_account(broker.account_id()):
+        # Re-verify immediately before placing: still available, still simulated.
+        if not broker.is_connected() or not broker.is_simulated():
             return self._refused(
-                order_id, "paper-account verification failed immediately before submission"
+                order_id, "simulated-broker verification failed immediately before placing"
             )
         try:
             ids = broker.place_bracket(draft)
-        except Exception as exc:  # broker-specific errors; record and stop
-            message = f"broker rejected the order: {type(exc).__name__}: {exc}"
+        except Exception as exc:  # the broker's own rejections; record and stop
+            message = f"order rejected: {exc}"
             self._event(order_id, OrderStatus.REJECTED, message)
             logger.warning("order_rejected symbol=%s", draft.symbol)
             return SubmissionResult(submitted=False, status=OrderStatus.REJECTED, message=message)
@@ -336,27 +360,40 @@ class OrderManager:
             self.storage.set_order_broker_ids(order_id, ids, account)
         update = broker.order_status(ids)
         self._apply(order_id, update)
-        logger.info("order_submitted symbol=%s status=%s", draft.symbol, update.status.value)
+        logger.info("order_placed symbol=%s status=%s", draft.symbol, update.status.value)
         return SubmissionResult(
             submitted=update.status is not OrderStatus.REJECTED,
             status=update.status,
-            message=update.message or "submitted",
+            message=update.message or "placed",
             broker_ids=ids,
             filled_quantity=update.filled_quantity,
         )
 
     def refresh(self, order_id: int, ids: BrokerOrderIds) -> OrderUpdate:
-        """Fetch and record the latest status (handles partial fills)."""
+        """Fetch and record the latest status (partial fills, exits)."""
         if self.broker is None:
-            raise OrderSafetyError("IBKR not connected")
+            raise OrderSafetyError("no simulated broker is available")
         update = self.broker.order_status(ids)
         self._apply(order_id, update)
         return update
 
+    def sync_open_orders(self) -> int:
+        """Refresh every stored order that is placed but not finished. Returns the count."""
+        if self.storage is None or self.broker is None:
+            return 0
+        count = 0
+        for row in self.storage.list_orders(limit=10_000):
+            if not row.get("broker_ids_json") or row["status"] in TERMINAL_STATUSES:
+                continue
+            ids = BrokerOrderIds.model_validate_json(row["broker_ids_json"])
+            self.refresh(int(row["id"]), ids)
+            count += 1
+        return count
+
     def cancel_remaining(self, order_id: int, ids: BrokerOrderIds) -> OrderUpdate:
-        """Cancel the unfilled part of an order; a filled part stays protected by its stop."""
+        """Cancel the unfilled part of an entry; a filled part stays protected by its stop."""
         if self.broker is None:
-            raise OrderSafetyError("IBKR not connected")
+            raise OrderSafetyError("no simulated broker is available")
         self.broker.cancel(ids)
         update = self.broker.order_status(ids)
         self._apply(order_id, update)
@@ -374,14 +411,23 @@ class OrderManager:
             self.storage.update_order_status(order_id, status, message)
 
     def _apply(self, order_id: int | None, update: OrderUpdate) -> None:
-        if self.storage is not None and order_id is not None:
-            self.storage.update_order_status(
-                order_id,
-                update.status,
-                update.message,
-                filled_quantity=update.filled_quantity,
-                avg_fill_price=update.avg_fill_price,
-            )
+        """Record an update, skipping it when nothing changed (no duplicate events)."""
+        if self.storage is None or order_id is None:
+            return
+        current = self.storage.get_order(order_id)
+        if (
+            current is not None
+            and current["status"] == update.status.value
+            and current["filled_quantity"] == update.filled_quantity
+        ):
+            return
+        self.storage.update_order_status(
+            order_id,
+            update.status,
+            update.message,
+            filled_quantity=update.filled_quantity,
+            avg_fill_price=update.avg_fill_price,
+        )
 
 
 def utc_now() -> datetime:

@@ -5,7 +5,7 @@ which returns pandas DataFrames in one canonical bar format:
 
 * Index: tz-aware ``DatetimeIndex`` named ``timestamp`` in exchange time
   (``America/New_York``), sorted ascending and unique. Intraday timestamps mark
-  the **start** of the bar (the IBKR convention). Daily bars are stamped at
+  the **start** of the bar (the common vendor convention). Daily bars are stamped at
   midnight of the session date.
 * Columns: ``open``, ``high``, ``low``, ``close``, ``volume`` (float64).
 
@@ -13,7 +13,6 @@ Providers:
 
 * :class:`SyntheticDataProvider`: reproducible fake bars for tests and demos.
 * :class:`CSVDataProvider`: bars from user-supplied CSV files (see ``docs/data.md``).
-* IBKR: added in Stage 2B behind the same interface.
 
 :meth:`MarketDataProvider.get_bars` validates and cleans the output of every
 provider in one place (:func:`validate_bars`), so downstream code can rely on the
@@ -64,7 +63,7 @@ class DataValidationError(DataError):
 
 
 class DataSourceUnavailableError(DataError):
-    """The configured data source cannot be used (for example IBKR before Stage 2B)."""
+    """The configured data source cannot be used (for example a missing CSV folder)."""
 
 
 # --- Bar sizes ----------------------------------------------------------------
@@ -508,16 +507,7 @@ class CSVDataProvider(MarketDataProvider):
 
 
 def create_provider(settings: Settings) -> MarketDataProvider:
-    """Build the provider selected by ``DATA_SOURCE``.
-
-    Raises:
-        DataSourceUnavailableError: For ``ibkr`` until Stage 2B is implemented.
-    """
-    if settings.data_source is DataSource.SYNTHETIC:
-        return SyntheticDataProvider(SyntheticConfig(seed=settings.synthetic_seed))
+    """Build the provider selected by ``DATA_SOURCE`` (``synthetic`` or ``csv``)."""
     if settings.data_source is DataSource.CSV:
         return CSVDataProvider(settings.csv_data_dir)
-    raise DataSourceUnavailableError(
-        "The IBKR data source is not available yet (it arrives in Stage 2B). "
-        "Set DATA_SOURCE=synthetic or DATA_SOURCE=csv in .env."
-    )
+    return SyntheticDataProvider(SyntheticConfig(seed=settings.synthetic_seed))

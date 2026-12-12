@@ -5,15 +5,10 @@ local ``.env`` file via ``python-dotenv``. Nothing secret is hardcoded, and the
 Anthropic API key is held as a :class:`pydantic.SecretStr` so it is never shown
 by ``repr``, ``str`` or log output.
 
-Safety rules enforced here (see CLAUDE.md, section 3):
-
-* Only paper-trading ports are accepted. Known live ports (TWS 7496, IB Gateway
-  4001) are always rejected, whatever other variables say.
-* A non-default *paper* port needs an explicit opt-in
-  (``IBKR_ALLOW_CUSTOM_PAPER_PORT=true``). The opt-in never enables live trading
-  and never bypasses the ``DU`` paper-account check performed before an order.
-* Order entry is disabled unless ``IBKR_ENABLE_ORDERS=true``. Even then, every
-  order still requires a verified paper account and a typed ``YES``.
+There is no brokerage connection of any kind: paper trading is simulated
+inside the program (``sim_broker.py``). Simulated order entry is disabled by
+default (``PAPER_ORDERS_ENABLED=false``); it can be enabled in Settings, and
+every simulated order still requires a typed ``YES``.
 """
 
 from __future__ import annotations
@@ -32,15 +27,9 @@ from pydantic import (
     SecretStr,
     ValidationError,
     field_validator,
-    model_validator,
 )
 
 from trading_assistant.symbols import InvalidSymbolError, parse_symbol_list
-
-#: Default paper-trading ports: TWS and IB Gateway.
-PAPER_PORTS: frozenset[int] = frozenset({7497, 4002})
-#: Default live-trading ports. Always refused.
-LIVE_PORTS: frozenset[int] = frozenset({7496, 4001})
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
@@ -60,39 +49,15 @@ class DataSource(StrEnum):
 
     SYNTHETIC = "synthetic"
     CSV = "csv"
-    IBKR = "ibkr"
 
 
-class IBKRSettings(BaseModel):
-    """Connection settings for Interactive Brokers (paper trading only)."""
+class PaperSettings(BaseModel):
+    """Simulated paper trading. There is no real broker."""
 
     model_config = ConfigDict(frozen=True)
 
-    host: str = "127.0.0.1"
-    port: int = Field(default=7497, ge=1, le=65535)
-    client_id: int = Field(default=1, ge=0)
-    allow_custom_paper_port: bool = False
-    enable_orders: bool = False
-
-    @field_validator("port")
-    @classmethod
-    def _reject_live_ports(cls, port: int) -> int:
-        if port in LIVE_PORTS:
-            raise ValueError(
-                f"port {port} is a live-trading port; only paper trading is supported "
-                f"(paper ports: {sorted(PAPER_PORTS)})"
-            )
-        return port
-
-    @model_validator(mode="after")
-    def _require_opt_in_for_custom_port(self) -> IBKRSettings:
-        """Require an explicit opt-in for non-default paper ports."""
-        if self.port not in PAPER_PORTS and not self.allow_custom_paper_port:
-            raise ValueError(
-                f"port {self.port} is not a default paper port {sorted(PAPER_PORTS)}; "
-                "set IBKR_ALLOW_CUSTOM_PAPER_PORT=true if your paper session uses it"
-            )
-        return self
+    #: Default for simulated order entry; Settings (menu 11) can override it.
+    orders_enabled: bool = False
 
 
 class AnthropicSettings(BaseModel):
@@ -137,7 +102,7 @@ class Settings(BaseModel):
     csv_data_dir: Path = Path("data/sample")
     watchlist: tuple[str, ...] = ()
     synthetic_seed: int = 42
-    ibkr: IBKRSettings = IBKRSettings()
+    paper: PaperSettings = PaperSettings()
     anthropic: AnthropicSettings = AnthropicSettings()
     risk: RiskSettings = RiskSettings()
     database_path: Path = Path("data/trading_assistant.db")
@@ -160,11 +125,9 @@ class Settings(BaseModel):
             "CSV data directory": str(self.csv_data_dir),
             "Watchlist": ", ".join(self.watchlist) or "provider default",
             "Synthetic seed": str(self.synthetic_seed),
-            "IBKR host": self.ibkr.host,
-            "IBKR port": str(self.ibkr.port),
-            "IBKR client ID": str(self.ibkr.client_id),
-            "Custom paper port allowed": str(self.ibkr.allow_custom_paper_port),
-            "Order entry enabled": str(self.ibkr.enable_orders),
+            "Simulated order entry (default)": "enabled"
+            if self.paper.orders_enabled
+            else "disabled",
             "Anthropic API key": "set"
             if self.anthropic.api_key
             else "not set (SDK default credentials, e.g. `ant auth login`)",
@@ -222,10 +185,6 @@ _ENV_NAMES: dict[tuple[str, ...], str] = {
     ("output_dir",): "OUTPUT_DIR",
     ("log_level",): "LOG_LEVEL",
     ("log_file",): "LOG_FILE",
-    ("ibkr", "host"): "IBKR_HOST",
-    ("ibkr", "port"): "IBKR_PORT",
-    ("ibkr", "client_id"): "IBKR_CLIENT_ID",
-    ("ibkr",): "IBKR_PORT",
     ("anthropic", "api_key"): "ANTHROPIC_API_KEY",
     ("anthropic", "model"): "ANTHROPIC_MODEL",
     ("risk", "account_equity"): "ACCOUNT_EQUITY",
@@ -270,13 +229,9 @@ def load_settings(
         load_dotenv(dotenv_path=dotenv_path, override=False)
         env = os.environ
 
-    ibkr: dict[str, Any] = {
-        "allow_custom_paper_port": _parse_bool(env, "IBKR_ALLOW_CUSTOM_PAPER_PORT", False),
-        "enable_orders": _parse_bool(env, "IBKR_ENABLE_ORDERS", False),
+    paper: dict[str, Any] = {
+        "orders_enabled": _parse_bool(env, "PAPER_ORDERS_ENABLED", False),
     }
-    _put(ibkr, "host", env, "IBKR_HOST")
-    _put(ibkr, "port", env, "IBKR_PORT")
-    _put(ibkr, "client_id", env, "IBKR_CLIENT_ID")
 
     anthropic: dict[str, Any] = {}
     _put(anthropic, "api_key", env, "ANTHROPIC_API_KEY")
@@ -291,7 +246,7 @@ def load_settings(
     _put(risk, "max_total_exposure_pct", env, "MAX_TOTAL_EXPOSURE_PCT")
     _put(risk, "min_risk_reward", env, "MIN_RISK_REWARD")
 
-    data: dict[str, Any] = {"ibkr": ibkr, "anthropic": anthropic, "risk": risk}
+    data: dict[str, Any] = {"paper": paper, "anthropic": anthropic, "risk": risk}
     data_source = _get(env, "DATA_SOURCE")
     if data_source is not None:
         data["data_source"] = data_source.lower()

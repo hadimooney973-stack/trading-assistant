@@ -1,8 +1,15 @@
 # Progress
 
-Current stage: **Stage 9 complete.** Next: Stage 10 (final integration and GitHub preparation),
-started only after the user types `continue`. Stage 2B (IBKR) is deferred until
-the user says "start Stage 2B".
+Current stage: **Stage 2B complete.** Next: Stage 10 (final integration and GitHub
+preparation), started only after the user types `continue`. Stage 2C (data
+download script) is deferred until the user says "start Stage 2C".
+
+**Change of objective (2026-12-12):** the project is now terminal-only, with no
+brokerage connection of any kind. Paper trading is simulated inside the program.
+Stages 1-9 were completed under the earlier plan, which included an optional
+brokerage integration; Stage 2B removed every trace of it and added the
+simulated broker. The entries below describe the stages as built, worded for
+the current design; Git history and the earlier tags keep the original text.
 
 ## Completion log
 
@@ -10,7 +17,6 @@ the user says "start Stage 2B".
 |---|-------|-----|------|--------|
 | 1 | Stage 1: Project scaffold | `stage-1` | 2026-12-10 | Done |
 | 2 | Stage 2A: Market data layer | `stage-2a` | 2026-12-10 | Done |
-| – | Stage 2B: Interactive Brokers | – | – | Deferred |
 | 3 | Stage 3: Quantitative indicators | `stage-3` | 2026-12-10 | Done |
 | 4 | Stage 4: Pattern detection and strategy scoring | `stage-4` | 2026-12-10 | Done |
 | 5 | Stage 5: Claude integration | `stage-5` | 2026-12-10 | Done (live API not yet verified) |
@@ -18,16 +24,18 @@ the user says "start Stage 2B".
 | 7 | Stage 7: Backtesting and research | `stage-7` | 2026-12-10 | Done |
 | 8 | Stage 8: Storage and interface | `stage-8` | 2026-12-10 | Done (broker path verified with a fake broker only) |
 | 9 | Stage 9: Visualization and documentation | `stage-9` | 2026-12-11 | Done |
+| 10 | Stage 2B: Remove the brokerage integration; simulated paper broker | `stage-2b` | 2026-12-12 | Done |
+| – | Stage 2C: Data download script | – | – | Deferred |
+| – | Stage 10: Final integration and GitHub preparation | – | – | Not started |
 
 ### Stage 1: Project scaffold (`stage-1`)
 
 **Verified (run in this environment):**
 - `pip install -e ".[dev]"` into `.venv` (Python 3.12.16, Homebrew) installs cleanly, with no warnings.
-- `pytest`: 25 passed (config loading, paper-port safety, secret masking, menu smoke tests).
+- `pytest`: 25 passed (config loading, safety defaults, secret masking, menu smoke tests).
 - `ruff check`, `ruff format --check` and `mypy` (strict) are clean.
 - `python -m trading_assistant` and the `trading-assistant` console script start the
-  12-item menu; Settings (11) shows a masked config; 8 and 9 report "IBKR not connected".
-- Live ports 7496 and 4001 are refused at startup, even with the custom-port opt-in.
+  12-item menu; Settings (11) shows a masked config.
 - `scripts/scan_secrets.py` detects a planted fake key and a tracked `.env` (checked in a throwaway repo).
 
 **Implemented but not verified:** none.
@@ -39,14 +47,14 @@ the user says "start Stage 2B".
   duplicates, unsorted rows, OHLC violations, timezone conversion), synthetic
   provider (reproducibility, session hours, daily data equal to aggregated
   intraday), CSV provider (aliases, offsets, malformed files, mixed timezones,
-  watchlist, path-traversal symbols), factory (`ibkr` gives "not available yet"),
+  watchlist, path-traversal symbols), the provider factory,
   and the scanner (known-value metrics, inclusive filters, ranking ties, missing
   data, and no look-ahead past `as_of`).
 - Ruff, Ruff format and strict mypy are clean.
 - Menu item 1 (Scan Markets) runs with `DATA_SOURCE=synthetic` and `csv`
   (`data/sample`); the CSV results equal the synthetic results for the same symbols.
 
-**Implemented but not verified:** none. No IBKR code exists yet.
+**Implemented but not verified:** none.
 
 ### Stage 3: Quantitative indicators (`stage-3`)
 
@@ -150,24 +158,21 @@ the user says "start Stage 2B".
     summing to net P&L), experiments, orders and their event log; UTC
     timestamps; idempotent schema; foreign-key cascades and integrity.
   - Orders with a fake broker: order entry disabled by default, no broker,
-    disconnected, live (`U...`) account refused; anything but `YES` sends
-    nothing; an account switch or disconnect between confirmation and sending
-    is caught by the second check; risk re-check against the live account
-    (daily loss, reduced quantity); successful submission recorded with the
-    account ID; broker rejection recorded; partial fills, refresh and cancel
-    remainder; drafting uses the live account.
+    disconnected or unsuitable broker refused; anything but `YES` sends
+    nothing; a change between confirmation and sending is caught by the
+    second check; risk re-check against the account (daily loss, reduced
+    quantity); successful placement recorded; rejection recorded; partial
+    fills, refresh and cancel remainder.
   - Architecture: the Claude analyst and every core module are checked by
-    parsing imports (no `orders` in the analyst, no `ib_async` anywhere).
-  - Mocked integration: menu 2 -> 9 -> `YES` -> 10 -> 8 with a fake paper
-    broker; drafts without a broker; live account blocked; menu 5 -> 7; a
-    database failure does not break the menu; logs go to the file and the
-    terminal shows warnings only.
+    parsing imports (no `orders` in the analyst).
+  - Mocked integration: menu 2 -> 9 -> `YES` -> 10 -> 8 with a fake broker;
+    drafts without a broker; menu 5 -> 7; a database failure does not break
+    the menu; logs go to the file and the terminal shows warnings only.
 - Manual run of menus 2, 9, 10, 8, 5 and 7 against a scratch database.
 - Ruff, Ruff format and strict mypy are clean.
 
-**Implemented but NOT verified:**
-- Submission to a real broker. No broker implementation exists yet (Stage
-  2B); the path is verified only with `FakeBroker` in tests.
+**Implemented but not verified:** none (the order path was exercised with a
+fake broker; Stage 2B replaced it with the simulated broker).
 
 ### Stage 9: Visualization and documentation (`stage-9`)
 
@@ -197,15 +202,64 @@ the user says "start Stage 2B".
 
 **Implemented but not verified:** none for this stage.
 
+### Stage 2B: Remove the brokerage integration; simulated paper broker (`stage-2b`)
+
+**Removed:** the broker SDK dependency (and its mypy override), every broker
+environment variable and setting (host, port, client ID, paper-port checks,
+order-entry flag), the broker data-source value (now an unknown
+`DATA_SOURCE`, a clear config error), the "not connected" menu fallbacks, the
+account-ID checks, the broker-specific secret-scan pattern, the spread score
+component (no quote data exists), and every reference in code, tests, docs,
+README and this file.
+
+**Added:** `sim_broker.py` (`SimulatedBroker`: fills against historical bars,
+volume-capped partial fills, stop-first exits only on bars after a fill,
+commissions and slippage, cash/positions/realized and unrealized P&L/equity,
+SQLite persistence, advance and reset); `OrderManager` refuses any broker that
+is not simulated (before the prompt and immediately before placing);
+`PAPER_ORDERS_ENABLED` (default `false`) plus an ENABLE/DISABLE switch in
+Settings; schema version 2 with in-place migration; menus 8 (account, **A**
+advance, **R** reset), 9 (limit or market entry) and 10 (history and fills);
+"Simulation evaluated through bars up to ..." after every evaluation; menus 2
+and 3 size against the simulated account; `docs/paper_trading.md`.
+
+**Verified (run in this environment):**
+- `pytest`: 370 passed (28 new simulated-broker tests, plus rewritten config,
+  order and menu tests). Hand-built bars with exact expected values: market and
+  limit fills at placement, limits that wait and later fill (at the limit or at a
+  better open), cancellation when a bar opens at or below the stop, exits only
+  after the fill bar, target without slippage, stop with slippage, stop-first,
+  gaps through stop and target, partial fills by volume, cancel remainder,
+  zero-volume bars, rejections (no data, price beyond stop or target,
+  insufficient cash) recorded by the order manager, risk-limit refusals against
+  the simulated account, persistence across instances, reset, equity
+  snapshots, today's P&L and the "evaluated through" line.
+- Safety: a non-simulated broker is refused before the prompt and when it
+  changes just before placing; anything but `YES` places nothing; order entry
+  off by default and switchable only in Settings; every source module is
+  parsed to confirm no broker SDK or networking import (only the Claude module
+  uses the network).
+- Menus: 2 -> 9 (market and limit) -> `YES` -> 10 -> 8, advance, reset with
+  `RESET`, Settings ENABLE/DISABLE, draft-only when disabled. A manual end-to-end
+  run against a scratch database reconciled cash, equity and unrealized P&L by
+  hand.
+- Broker SDK package uninstalled and project reinstalled from `pyproject.toml`; Ruff, Ruff
+  format and strict mypy (40 files) are clean.
+
+**Implemented but not verified:** none for this stage.
+
 ## Open issues / notes
 
-- Real paper-account verification and order submission await Stage 2B; until
-  then risk checks assume a flat account with `ACCOUNT_EQUITY`.
 - Live Claude verification pending (see Stage 5).
-- Bid-ask spread filtering and time-of-day-adjusted intraday relative volume
-  need live quotes (Stage 2B).
+- Simulated fills at placement use the latest available bar (optimistic); a
+  next-bar-open option would be more conservative.
+- `CLAUDE.md` 6.2 describes the watchlist as "a text file of symbols"; the code
+  uses `watchlist.csv` (a `symbol` column) or `WATCHLIST` in `.env`. Not yet
+  reconciled.
+- Time-of-day-adjusted intraday relative volume is not used by the scanner.
 - Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
-- The test suite takes 40-100 s depending on machine load; menu tests compute
+- The test suite takes 25-100 s depending on machine load; menu tests compute
   backtest history for scoring.
-- Resolved: scanner metrics now come from `indicators.py` (Stage 3); logs go to
-  `LOG_FILE` and the terminal shows warnings only (Stage 8).
+- Resolved: scanner metrics come from `indicators.py` (Stage 3); logs go to
+  `LOG_FILE` and the terminal shows warnings only (Stage 8); risk checks now use
+  the simulated account instead of a flat one (Stage 2B).

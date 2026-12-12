@@ -333,8 +333,3 @@ def test_factory_selects_provider() -> None:
     seeded = create_provider(load_settings({"SYNTHETIC_SEED": "7"}))
     assert isinstance(seeded, SyntheticDataProvider)
     assert seeded.config.seed == 7
-
-
-def test_factory_ibkr_not_available_yet() -> None:
-    with pytest.raises(DataSourceUnavailableError, match="not available yet"):
-        create_provider(load_settings({"DATA_SOURCE": "ibkr"}))

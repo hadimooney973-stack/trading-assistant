@@ -9,8 +9,8 @@ components. Each component:
 3. carries a configurable weight.
 
 The total is the weighted mean over the **available** components. A component
-whose input does not exist (no VWAP on daily bars, no bid-ask spread before
-IBKR, fewer than 30 backtest trades) is marked unavailable and excluded,
+whose input does not exist (no VWAP on daily bars, fewer than 30 backtest
+trades) is marked unavailable and excluded,
 and the remaining weights are renormalized. Missing data is never replaced by
 a guessed value, and every component, available or not, is kept so the ranking
 can be audited.
@@ -63,8 +63,6 @@ CURVES: dict[str, tuple[tuple[float, float], ...]] = {
     "risk_reward": ((0.5, 0.0), (1.0, 30.0), (2.0, 100.0)),
     # log10 of average daily dollar volume: $1M -> 0, $100M -> 100.
     "liquidity": ((6.0, 0.0), (7.0, 50.0), (8.0, 100.0)),
-    # Bid-ask spread as % of price.
-    "spread": ((0.02, 100.0), (0.10, 70.0), (0.50, 0.0)),
     # Backtest expectancy in R per trade.
     "historical_performance": ((-0.25, 0.0), (0.0, 40.0), (0.25, 80.0), (0.5, 100.0)),
 }
@@ -83,7 +81,6 @@ class ScoringWeights(BaseModel):
     support_resistance: float = Field(default=0.10, ge=0)
     risk_reward: float = Field(default=0.15, ge=0)
     liquidity: float = Field(default=0.10, ge=0)
-    spread: float = Field(default=0.05, ge=0)
     historical_performance: float = Field(default=0.05, ge=0)
 
     @model_validator(mode="after")
@@ -120,7 +117,6 @@ class ScoringInput(BaseModel):
 
     pattern: PatternResult
     avg_dollar_volume: float | None = Field(default=None, ge=0)
-    spread_pct: float | None = Field(default=None, ge=0)
     historical: HistoricalPerformance | None = None
 
 
@@ -302,14 +298,6 @@ def score_candidate(item: ScoringInput, config: ScoringConfig | None = None) -> 
             "log10 of average daily dollar volume"
             if liquidity is not None
             else "unavailable: no average dollar volume supplied",
-        ),
-        _component(
-            "spread",
-            item.spread_pct,
-            w.spread,
-            "bid-ask spread as % of price"
-            if item.spread_pct is not None
-            else "unavailable: needs live quotes (IBKR, Stage 2B)",
         ),
         _component(
             "historical_performance",

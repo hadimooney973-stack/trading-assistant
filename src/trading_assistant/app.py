@@ -12,7 +12,8 @@ import json
 import logging
 import math
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -50,10 +51,8 @@ from trading_assistant.indicators import compute_indicators, relative_volume_tim
 from trading_assistant.logging_setup import configure_logging
 from trading_assistant.orders import (
     Broker,
-    BrokerOrderIds,
+    EntryType,
     OrderManager,
-    OrderStatus,
-    is_paper_account,
 )
 from trading_assistant.patterns import PatternName, detect_patterns
 from trading_assistant.research import (
@@ -72,6 +71,7 @@ from trading_assistant.risk_management import (
 )
 from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
 from trading_assistant.scoring import ScoredCandidate
+from trading_assistant.sim_broker import SimulatedBroker
 from trading_assistant.storage import Storage
 from trading_assistant.visualization import (
     plot_equity_curve,
@@ -86,7 +86,7 @@ OutputFn = Callable[[str], None]
 
 BANNER = f"""\
 ==============================================================
-  TRADING ASSISTANT v{__version__}  |  PAPER TRADING ONLY
+  TRADING ASSISTANT v{__version__}  |  SIMULATED TRADING ONLY
   Educational research tool. Not financial advice.
 =============================================================="""
 
@@ -100,7 +100,6 @@ class MenuItem:
     key: str
     label: str
     planned_stage: str
-    needs_broker: bool = False
 
 
 MENU_ITEMS: tuple[MenuItem, ...] = (
@@ -111,8 +110,8 @@ MENU_ITEMS: tuple[MenuItem, ...] = (
     MenuItem("5", "Run Backtests", "Stage 7"),
     MenuItem("6", "Compare Strategies", "Stage 7"),
     MenuItem("7", "View Strategy Performance", "Stage 8"),
-    MenuItem("8", "View Paper Trading Account", "Stage 8", needs_broker=True),
-    MenuItem("9", "Draft Paper Order", "Stage 8", needs_broker=True),
+    MenuItem("8", "View Simulated Paper Account", "Stage 2B"),
+    MenuItem("9", "Draft Paper Order (simulated)", "Stage 2B"),
     MenuItem("10", "View Trade History", "Stage 8"),
     MenuItem("11", "Settings", "Stage 1"),
     MenuItem(QUIT_KEY, "Quit", "Stage 1"),
@@ -128,11 +127,13 @@ def render_menu() -> str:
     return "\n".join(lines)
 
 
-def render_settings(settings: Settings) -> str:
+def render_settings(settings: Settings, orders_on: bool | None = None) -> str:
     """Return a table of current settings with secrets masked."""
     summary = settings.safe_summary()
+    if orders_on is not None:
+        summary["Simulated order entry (now)"] = "ENABLED" if orders_on else "disabled"
     width = max(len(name) for name in summary)
-    lines = ["", "SETTINGS (read-only; edit .env to change)"]
+    lines = ["", "SETTINGS (edit .env to change; simulated order entry can be toggled here)"]
     lines += [f"  {name:<{width}}  {value}" for name, value in summary.items()]
     return "\n".join(lines)
 
@@ -219,13 +220,65 @@ def make_storage(settings: Settings) -> Storage:
     return Storage(settings.database_path)
 
 
-def make_broker(settings: Settings) -> Broker | None:
-    """The connected paper broker, or ``None``.
+def make_broker(settings: Settings, storage: Storage) -> Broker | None:
+    """The in-program simulated broker: the only broker this application has.
 
-    Interactive Brokers support arrives in Stage 2B; until then there is no
-    broker, so orders can be drafted and saved but never submitted.
+    Returns ``None`` if market data cannot be loaded. Tests may replace this.
     """
-    return None
+    try:
+        provider = create_provider(settings)
+    except DataError:
+        return None
+    return SimulatedBroker(provider, storage, settings.risk.account_equity)
+
+
+def orders_enabled(settings: Settings, storage: Storage) -> bool:
+    """Effective simulated-order switch: Settings override, else PAPER_ORDERS_ENABLED."""
+    stored = storage.sim_get_state("orders_enabled")
+    return settings.paper.orders_enabled if stored is None else stored == "true"
+
+
+@contextmanager
+def _simulation(settings: Settings) -> Iterator[tuple[Storage, Broker | None]]:
+    """Open the database and the simulated broker for one menu action."""
+    storage = make_storage(settings)
+    try:
+        yield storage, make_broker(settings, storage)
+    finally:
+        storage.close()
+
+
+def _reference_symbol(settings: Settings, broker: SimulatedBroker) -> str | None:
+    try:
+        symbols = list(settings.watchlist) or broker.provider.list_symbols()
+    except DataError:
+        return None
+    return symbols[0] if symbols else None
+
+
+def _evaluate(settings: Settings, storage: Storage, broker: Broker | None) -> list[str]:
+    """Advance the simulation to the latest data and sync stored order statuses."""
+    lines: list[str] = []
+    if isinstance(broker, SimulatedBroker):
+        report = broker.advance(_reference_symbol(settings, broker))
+        lines.append(report.line())
+        lines += [f"  - {event}" for event in report.events]
+    if broker is not None and broker.is_simulated():
+        OrderManager(
+            broker, orders_enabled(settings, storage), settings.risk, storage
+        ).sync_open_orders()
+    return lines
+
+
+def account_state(settings: Settings) -> AccountState:
+    """The simulated account's state for risk sizing (flat if unavailable)."""
+    try:
+        with _simulation(settings) as (_storage, broker):
+            if broker is not None and broker.is_simulated():
+                return broker.account_snapshot().to_account_state()
+    except (sqlite3.Error, OSError, DataError) as exc:
+        logger.warning("account_state_unavailable reason=%s", type(exc).__name__)
+    return AccountState.flat(settings.risk)
 
 
 def _chart_line(make: Callable[[], Path]) -> str:
@@ -417,15 +470,19 @@ def _signal_time(candidate: ScoredCandidate) -> str:
     return ts.strftime("%m-%d %H:%M")
 
 
-FLAT_ACCOUNT_NOTE = (
-    "Sizing assumes a flat account with ACCOUNT_EQUITY and no open positions or P&L today;\n"
-    "live positions arrive with IBKR (Stage 2B) and paper orders (Stage 8)."
+ACCOUNT_NOTE = (
+    "Sizing uses the SIMULATED paper account (menu 8): its open positions and today's P&L\n"
+    "count against the risk limits."
 )
 
 
-def _assess(candidate: ScoredCandidate, limits: RiskSettings) -> TradeRiskAssessment:
+def _assess(
+    candidate: ScoredCandidate, limits: RiskSettings, account: AccountState | None = None
+) -> TradeRiskAssessment:
     return assess_trade(
-        TradeProposal.from_pattern(candidate.pattern), AccountState.flat(limits), limits
+        TradeProposal.from_pattern(candidate.pattern),
+        account or AccountState.flat(limits),
+        limits,
     )
 
 
@@ -449,9 +506,14 @@ def render_risk(r: TradeRiskAssessment, indent: str = "    ") -> list[str]:
     return lines
 
 
-def _candidate_row(candidate: ScoredCandidate, age: int | None, limits: RiskSettings) -> list[str]:
+def _candidate_row(
+    candidate: ScoredCandidate,
+    age: int | None,
+    limits: RiskSettings,
+    account: AccountState | None = None,
+) -> list[str]:
     p = candidate.pattern
-    risk = _assess(candidate, limits)
+    risk = _assess(candidate, limits, account)
     return [
         str(candidate.rank or ""),
         p.symbol,
@@ -485,15 +547,19 @@ CANDIDATE_HEADERS = [
 _CANDIDATE_FOOTER = (
     "Ago = bars before the latest bar. EffR/R = reward/risk with the target capped at the\n"
     "nearest overhead resistance (a scoring input); the risk check uses the planned 2R target.\n"
-    "Score = weighted 0-100 heuristic (not a probability); spread is excluded until IBKR\n"
-    "(Stage 2B); the backtest-history component is past, in-sample performance.\n"
+    "Score = weighted 0-100 heuristic (not a probability); the backtest-history component\n"
+    "is past, in-sample performance.\n"
     "Qty = shares allowed by the risk limits (rej = rejected; menu 3 shows why).\n"
-    + FLAT_ACCOUNT_NOTE
+    + ACCOUNT_NOTE
     + "\nNothing here is a recommendation to trade."
 )
 
 
-def render_candidates(report: CandidateReport, limits: RiskSettings | None = None) -> str:
+def render_candidates(
+    report: CandidateReport,
+    limits: RiskSettings | None = None,
+    account: AccountState | None = None,
+) -> str:
     """Format ranked candidates for the terminal."""
     eligible = len(report.scan.candidates)
     total = eligible + len(report.scan.rejected) + len(report.scan.errors)
@@ -506,7 +572,7 @@ def render_candidates(report: CandidateReport, limits: RiskSettings | None = Non
     limits = limits or RiskSettings()
     if report.candidates:
         rows = [
-            _candidate_row(c, report.bars_ago.get(result_key(c.pattern)), limits)
+            _candidate_row(c, report.bars_ago.get(result_key(c.pattern)), limits, account)
             for c in report.candidates
         ]
         lines.append(format_table(CANDIDATE_HEADERS, rows, left=frozenset({1, 2})))
@@ -623,7 +689,7 @@ def view_candidates(
     report = find_candidates(provider, symbols)
     saved = _safe_save(settings, lambda st: st.save_candidate_report(report))
     scan_id = saved[0] if saved else None
-    text = render_candidates(report, settings.risk)
+    text = render_candidates(report, settings.risk, account_state(settings))
     if saved:
         text += (
             f"\nSaved as scan #{saved[0]} with {len(saved[1])} candidates (menu 9 drafts orders)."
@@ -639,7 +705,10 @@ def view_candidates(
 
 
 def render_analysis(
-    analysis: SymbolAnalysis, config: CandidateConfig, limits: RiskSettings | None = None
+    analysis: SymbolAnalysis,
+    config: CandidateConfig,
+    limits: RiskSettings | None = None,
+    account: AccountState | None = None,
 ) -> str:
     """Format every recent setup for one symbol with its full score breakdown."""
     close = f"{analysis.last_daily_close:,.2f}" if analysis.last_daily_close is not None else "n/a"
@@ -666,7 +735,7 @@ def render_analysis(
             "    Evidence:",
         ]
         lines += [f"      - {line}" for line in p.evidence]
-        lines += render_risk(_assess(c, limits))
+        lines += render_risk(_assess(c, limits, account))
         rows = [
             [
                 comp.name,
@@ -683,7 +752,7 @@ def render_analysis(
         lines += ["    " + line for line in table.splitlines()]
     lines += [
         "",
-        FLAT_ACCOUNT_NOTE,
+        ACCOUNT_NOTE,
         "Scores rank setups by transparent rules; they are not probabilities or advice.",
     ]
     return "\n".join(lines)
@@ -711,7 +780,7 @@ def analyze_stock(settings: Settings, input_fn: InputFn, output: OutputFn | None
     _safe_save(
         settings, lambda st: st.save_candidates(analysis.scored, f"analysis:{analysis.symbol}")
     )
-    text = render_analysis(analysis, config, settings.risk)
+    text = render_analysis(analysis, config, settings.risk, account_state(settings))
 
     def chart() -> Path:
         daily = provider.get_daily_bars(analysis.symbol)
@@ -1148,56 +1217,115 @@ def view_strategy_performance(settings: Settings, input_fn: InputFn) -> str:
     return "\n".join(lines)
 
 
-def view_account(settings: Settings) -> str:
-    """Menu 8: the paper account (requires IBKR) and locally stored orders."""
-    orders = _safe_save(settings, lambda st: st.list_orders(limit=500)) or []
-    drafts = sum(1 for o in orders if o["status"] == OrderStatus.DRAFT.value)
-    local = f"Local records: {len(orders)} orders ({drafts} drafts never submitted)."
-    broker = make_broker(settings)
-    if broker is None or not broker.is_connected():
-        return (
-            "View Paper Trading Account: IBKR not connected. Broker features arrive in "
-            f"Stage 2B (paper accounts only).\n{local}"
-        )
-    account_id = broker.account_id()
-    if not is_paper_account(account_id):
-        return (
-            f"View Paper Trading Account: connected account {account_id} is not a paper "
-            "account (DU...). Order execution is refused."
-        )
+def render_account(settings: Settings, storage: Storage, broker: SimulatedBroker) -> str:
+    """The simulated account: balances, positions and working orders."""
     snapshot = broker.account_snapshot()
     exposure = portfolio_exposure(snapshot.to_account_state(), settings.risk)
-    rows = [
-        [
-            p.symbol,
-            f"{p.quantity:,}",
-            f"{p.entry_price:,.2f}",
-            f"{p.stop_loss:,.2f}",
-            f"{p.market_value:,.2f}",
-            f"{p.open_risk:,.2f}",
-        ]
-        for p in snapshot.positions
-    ]
+    positions = broker.open_positions()
+    unrealized = sum(p["unrealized_pnl"] for p in positions)
     lines = [
         "",
-        f"PAPER ACCOUNT {account_id} (verified paper: DU...) via {broker.name}",
-        f"Equity {exposure.equity:,.2f} | exposure {exposure.total_exposure:,.2f} "
-        f"({exposure.total_exposure_pct:.1f}%) | open risk {exposure.open_risk:,.2f} "
-        f"({exposure.open_risk_pct:.2f}%)",
-        f"Today's P&L {exposure.daily_pnl:+,.2f} ({exposure.daily_pnl_pct:+.2f}%) | "
-        f"daily-loss room {exposure.remaining_daily_loss:,.2f}",
-        f"Order entry: {'ENABLED' if settings.ibkr.enable_orders else 'disabled (read-only)'}",
+        f"SIMULATED PAPER ACCOUNT {broker.account_id()} (no real money; fills are simulated "
+        "from historical bars)",
+        f"Cash {broker.cash():,.2f} | equity {snapshot.equity:,.2f} | started with "
+        f"{broker.starting_cash:,.2f}",
+        f"Realized P&L {broker.realized_pnl():+,.2f} | unrealized {unrealized:+,.2f} | "
+        f"today {snapshot.daily_pnl:+,.2f} | daily-loss room {exposure.remaining_daily_loss:,.2f}",
+        f"Exposure {exposure.total_exposure:,.2f} ({exposure.total_exposure_pct:.1f}% of "
+        f"equity) | open risk {exposure.open_risk:,.2f} ({exposure.open_risk_pct:.2f}%)",
+        "Simulated order entry: "
+        + ("ENABLED" if orders_enabled(settings, storage) else "disabled (enable in Settings)"),
     ]
-    if rows:
-        lines.append(
+    if positions:
+        rows = [
+            [
+                p["symbol"],
+                p["timeframe"],
+                f"{p['filled_quantity']:,}",
+                f"{p['avg_entry_price']:,.2f}",
+                f"{p['last_price']:,.2f}",
+                f"{p['stop_loss']:,.2f}",
+                f"{p['target']:,.2f}",
+                f"{p['unrealized_pnl']:+,.2f}",
+            ]
+            for p in positions
+        ]
+        lines += [
+            "",
+            "Open SIMULATED positions:",
             format_table(
-                ["Symbol", "Qty", "Entry", "Stop", "Value", "Open risk"], rows, left=frozenset({0})
-            )
-        )
+                ["Symbol", "TF", "Qty", "Avg entry", "Last", "Stop", "Target", "Unrealized"],
+                rows,
+                left=frozenset({0}),
+            ),
+        ]
     else:
-        lines.append("No open positions.")
-    lines.append(local)
+        lines.append("No open simulated positions.")
+    working = storage.sim_orders(["working", "partially_filled"])
+    if working:
+        rows = [
+            [
+                f"SIM-{o['id']}",
+                o["symbol"],
+                o["entry_type"],
+                "-" if o["limit_price"] is None else f"{o['limit_price']:,.2f}",
+                f"{o['filled_quantity']:,}/{o['quantity']:,}",
+                o["message"],
+            ]
+            for o in working
+        ]
+        lines += [
+            "",
+            "Working SIMULATED entries:",
+            format_table(
+                ["Order", "Symbol", "Type", "Limit", "Filled", "Status"],
+                rows,
+                left=frozenset({0, 1, 2, 5}),
+            ),
+        ]
     return "\n".join(lines)
+
+
+def view_account(settings: Settings, input_fn: InputFn, output: OutputFn) -> str:
+    """Menu 8: evaluate the simulation, show the account, offer advance and reset."""
+    try:
+        with _simulation(settings) as (storage, broker):
+            if broker is None:
+                return "View Simulated Paper Account: market data could not be loaded."
+            if not isinstance(broker, SimulatedBroker) or not broker.is_simulated():
+                return (
+                    "View Simulated Paper Account: the configured broker is not the "
+                    "in-program simulation; refused."
+                )
+            output("\n".join(_evaluate(settings, storage, broker)))
+            output(render_account(settings, storage, broker))
+            answer = _ask(
+                input_fn,
+                "A = advance simulation to the latest data, R = reset simulated account, "
+                "Enter = back",
+                "back",
+            )
+            choice = (answer or "").strip().upper()
+            if choice == "A":
+                lines = _evaluate(settings, storage, broker)
+                return "\n".join(lines) + "\n" + render_account(settings, storage, broker)
+            if choice == "R":
+                confirm = _ask(
+                    input_fn,
+                    "Type RESET to erase all simulated orders, fills and history",
+                    "cancel",
+                )
+                if confirm != "RESET":
+                    return "Reset cancelled; nothing was changed."
+                broker.reset(settings.risk.account_equity)
+                _evaluate(settings, storage, broker)
+                return (
+                    f"Simulated account reset to {settings.risk.account_equity:,.2f} cash. "
+                    "Open simulated orders were cancelled."
+                )
+            return ""
+    except (sqlite3.Error, OSError) as exc:
+        return f"View Simulated Paper Account: database problem ({type(exc).__name__})."
 
 
 def _stored_signal_time(row: dict[str, Any]) -> str:
@@ -1206,14 +1334,8 @@ def _stored_signal_time(row: dict[str, Any]) -> str:
     return stamp[:10] if row["timeframe"] == BarSize.DAY_1.value else stamp[:16]
 
 
-def _stored_proposal(row: dict[str, Any]) -> TradeProposal:
-    return TradeProposal(
-        symbol=row["symbol"], entry=row["entry"], stop_loss=row["stop_loss"], target=row["target"]
-    )
-
-
 def draft_order(settings: Settings, input_fn: InputFn, output: OutputFn) -> str:
-    """Menu 9: draft a paper bracket order from a stored candidate; submit only after YES."""
+    """Menu 9: draft a SIMULATED bracket order from a stored candidate; place it after YES."""
     candidates = _safe_save(settings, lambda st: st.latest_candidates(limit=10))
     if not candidates:
         return "Draft Paper Order: no stored candidates. Run menu 2 (or 3) first."
@@ -1245,116 +1367,175 @@ def draft_order(settings: Settings, input_fn: InputFn, output: OutputFn) -> str:
     if answer is None or not answer.isdigit() or not 1 <= int(answer) <= len(candidates):
         return "Draft Paper Order: cancelled."
     chosen = candidates[int(answer) - 1]
-    broker = make_broker(settings)
-    manager = OrderManager(broker, settings.ibkr, settings.risk)
-    source = f"{chosen['pattern']} {chosen['timeframe']} {_stored_signal_time(chosen)}"
-    assessment, draft = manager.draft(_stored_proposal(chosen), source)
-    lines = ["", f"ORDER PREVIEW: {chosen['symbol']} ({source})", *render_risk(assessment, "  ")]
-    if draft is None:
-        lines.append("Not drafted: the risk check rejected this trade (see FAIL lines above).")
-        return "\n".join(lines)
-    summary = draft.summary()
-    width = max(len(k) for k in summary)
-    lines += ["", "PAPER ORDER (bracket: entry + stop-loss + target):"]
-    lines += [f"  {k:<{width}}  {v}" for k, v in summary.items()]
-    order_id = _safe_save(
-        settings, lambda st: st.save_order(draft, OrderStatus.DRAFT, "draft created")
+    kind = _ask(input_fn, "Entry type: limit at the planned entry, or market", "limit") or ""
+    kind = kind.strip().lower()
+    if kind not in {"limit", "market"}:
+        return "Draft Paper Order: entry type must be limit or market."
+    entry_type = EntryType(kind)
+    timeframe = BarSize(chosen["timeframe"])
+    proposal_entry = float(chosen["entry"])
+    if entry_type is EntryType.MARKET:
+        try:
+            bars = create_provider(settings).get_bars(chosen["symbol"], timeframe)
+        except DataError as exc:
+            return f"Draft Paper Order: {exc}"
+        proposal_entry = float(bars["close"].iloc[-1])
+        if not chosen["stop_loss"] < proposal_entry < chosen["target"]:
+            return (
+                f"Draft Paper Order: the latest close {proposal_entry:,.2f} is outside the "
+                f"stop/target ({chosen['stop_loss']:,.2f}/{chosen['target']:,.2f}); not drafted."
+            )
+    proposal = TradeProposal(
+        symbol=chosen["symbol"],
+        entry=proposal_entry,
+        stop_loss=chosen["stop_loss"],
+        target=chosen["target"],
     )
-    lines.append(f"Saved as draft order #{order_id}." if order_id else "Draft not saved.")
-    blockers = manager.submission_blockers()
-    if blockers:
-        lines.append("Not submitted: " + "; ".join(blockers) + ".")
-        return "\n".join(lines)
-    output("\n".join(lines))
-    storage = make_storage(settings)
+    source = f"{chosen['pattern']} {chosen['timeframe']} {_stored_signal_time(chosen)}"
     try:
-        manager.storage = storage
+        with _simulation(settings) as (storage, broker):
+            manager = OrderManager(
+                broker, orders_enabled(settings, storage), settings.risk, storage
+            )
+            assessment, draft = manager.draft(proposal, source, timeframe, entry_type)
+            lines = [
+                "",
+                f"SIMULATED ORDER PREVIEW: {chosen['symbol']} ({source})",
+                *render_risk(assessment, "  "),
+            ]
+            if draft is None:
+                lines.append(
+                    "Not drafted: the risk check rejected this trade (see FAIL lines above)."
+                )
+                return "\n".join(lines)
+            summary = draft.summary()
+            width = max(len(k) for k in summary)
+            lines += ["", "SIMULATED PAPER ORDER (bracket: entry + stop-loss + target):"]
+            lines += [f"  {k:<{width}}  {v}" for k, v in summary.items()]
+            if entry_type is EntryType.MARKET:
+                lines.append(
+                    "  Market entries fill at the latest close plus slippage (optimistic)."
+                )
+            order_id = manager.save_draft(draft)
+            lines.append(f"Saved as draft order #{order_id}.")
+            blockers = manager.submission_blockers()
+            if blockers:
+                lines.append("Not placed: " + "; ".join(blockers) + ".")
+                return "\n".join(lines)
+            output("\n".join(lines))
 
-        def confirm(prompt: str) -> str:
-            try:
-                return input_fn(prompt)
-            except EOFError:
-                return ""
+            def confirm(prompt: str) -> str:
+                try:
+                    return input_fn(prompt)
+                except EOFError:
+                    return ""
 
-        result = manager.submit(draft, confirm, order_id)
-    finally:
-        storage.close()
-    detail = f" (filled {result.filled_quantity})" if result.filled_quantity else ""
-    return f"Order #{order_id}: {result.status.value}{detail}: {result.message}"
+            result = manager.submit(draft, confirm, order_id)
+            detail = f" (filled {result.filled_quantity})" if result.filled_quantity else ""
+            outcome = f"Order #{order_id}: {result.status.value}{detail}: {result.message}"
+            if result.submitted:
+                outcome = "\n".join([*_evaluate(settings, storage, broker), outcome])
+            return outcome
+    except (sqlite3.Error, OSError) as exc:
+        return f"Draft Paper Order: database problem ({type(exc).__name__})."
 
 
 def view_trade_history(settings: Settings, input_fn: InputFn) -> str:
-    """Menu 10: stored paper orders and their status history."""
-    orders = _safe_save(settings, lambda st: st.list_orders(limit=30))
-    if orders is None:
-        return "View Trade History: the database could not be opened."
-    if not orders:
-        return "View Trade History: no orders yet. Draft one with menu 9."
-    rows = [
-        [
-            str(o["id"]),
-            o["created_at"][:16].replace("T", " "),
-            o["symbol"],
-            o["status"],
-            f"{o['quantity']:,}",
-            f"{o['filled_quantity']:,}",
-            f"{o['entry_price']:,.2f}",
-            f"{o['stop_loss']:,.2f}",
-            f"{o['target']:,.2f}",
-            f"{o['max_loss']:,.2f}",
-            o["account_id"] or "-",
-        ]
-        for o in orders
-    ]
-    lines = [
-        "",
-        "PAPER ORDERS (newest first)",
-        format_table(
-            [
-                "#",
-                "Created (UTC)",
-                "Symbol",
-                "Status",
-                "Qty",
-                "Filled",
-                "Entry",
-                "Stop",
-                "Target",
-                "Max loss",
-                "Account",
-            ],
-            rows,
-            left=frozenset({2, 3, 10}),
-        ),
-    ]
-    answer = _ask(input_fn, "Order number for its history (Enter to skip)", "skip")
-    if answer and answer.isdigit():
-        events = _safe_save(settings, lambda st: st.order_events(int(answer))) or []
-        if not events:
-            lines.append(f"No history for order #{answer}.")
-        for e in events:
-            lines.append(
-                f"  {e['created_at'][:19].replace('T', ' ')}  {e['status']:<16} "
-                f"filled {e['filled_quantity']}  {e['message']}"
-            )
-    return "\n".join(lines)
-
-
-def refresh_order(settings: Settings, order_id: int) -> str:
-    """Fetch the latest broker status of a submitted order (used once IBKR is connected)."""
-    broker = make_broker(settings)
-    order = _safe_save(settings, lambda st: st.get_order(order_id))
-    if order is None or not order.get("broker_ids_json"):
-        return f"Order #{order_id} has not been submitted."
-    if broker is None:
-        return "IBKR not connected."
-    ids = BrokerOrderIds.model_validate(json.loads(order["broker_ids_json"]))
-    storage = make_storage(settings)
+    """Menu 10: simulated orders, their status history and fills."""
     try:
-        update = OrderManager(broker, settings.ibkr, settings.risk, storage).refresh(order_id, ids)
-    finally:
-        storage.close()
-    return f"Order #{order_id}: {update.status.value}, filled {update.filled_quantity}"
+        with _simulation(settings) as (storage, broker):
+            lines = _evaluate(settings, storage, broker)
+            orders = storage.list_orders(limit=30)
+            if not orders:
+                return "\n".join(
+                    [*lines, "View Trade History: no orders yet. Draft one with menu 9."]
+                )
+            rows = [
+                [
+                    str(o["id"]),
+                    o["created_at"][:16].replace("T", " "),
+                    o["symbol"],
+                    o["status"],
+                    f"{o['quantity']:,}",
+                    f"{o['filled_quantity']:,}",
+                    f"{o['entry_price']:,.2f}",
+                    f"{o['stop_loss']:,.2f}",
+                    f"{o['target']:,.2f}",
+                    f"{o['max_loss']:,.2f}",
+                    (o["broker_ids_json"] and json.loads(o["broker_ids_json"])["parent_id"]) or "-",
+                ]
+                for o in orders
+            ]
+            lines += [
+                "",
+                "SIMULATED ORDERS (newest first)",
+                format_table(
+                    [
+                        "#",
+                        "Created (UTC)",
+                        "Symbol",
+                        "Status",
+                        "Qty",
+                        "Filled",
+                        "Entry",
+                        "Stop",
+                        "Target",
+                        "Max loss",
+                        "Sim order",
+                    ],
+                    rows,
+                    left=frozenset({2, 3, 10}),
+                ),
+            ]
+            answer = _ask(
+                input_fn, "Order number for its history and fills (Enter to skip)", "skip"
+            )
+            if answer and answer.isdigit():
+                order = storage.get_order(int(answer))
+                events = storage.order_events(int(answer))
+                if order is None or not events:
+                    lines.append(f"No history for order #{answer}.")
+                for e in events:
+                    lines.append(
+                        f"  {e['created_at'][:19].replace('T', ' ')}  {e['status']:<16} "
+                        f"filled {e['filled_quantity']}  {e['message']}"
+                    )
+                if order is not None and order.get("broker_ids_json"):
+                    parent = json.loads(order["broker_ids_json"])["parent_id"]
+                    if parent.startswith("SIM-"):
+                        fills = storage.sim_fills(int(parent[4:]))
+                        if fills:
+                            lines.append("  Simulated fills:")
+                        lines += [
+                            f"    {f['bar_time'][:16].replace('T', ' ')}  {f['side']:<4} "
+                            f"{f['quantity']:>6,} @ {f['price']:,.2f}  commission "
+                            f"{f['commission']:.2f}  ({f['reason']})"
+                            for f in fills
+                        ]
+            return "\n".join(lines)
+    except (sqlite3.Error, OSError) as exc:
+        return f"View Trade History: database problem ({type(exc).__name__})."
+
+
+def settings_menu(settings: Settings, input_fn: InputFn) -> str:
+    """Menu 11: show settings; enable or disable simulated order entry."""
+    try:
+        with _simulation(settings) as (storage, _broker):
+            text = render_settings(settings, orders_enabled(settings, storage))
+            answer = _ask(
+                input_fn,
+                "Type ENABLE or DISABLE to change simulated order entry (Enter to return)",
+                "",
+            )
+            if answer == "ENABLE":
+                storage.sim_set_state("orders_enabled", "true")
+                return text + "\nSimulated order entry ENABLED (each order still needs YES)."
+            if answer == "DISABLE":
+                storage.sim_set_state("orders_enabled", "false")
+                return text + "\nSimulated order entry disabled."
+            return text
+    except (sqlite3.Error, OSError):
+        return render_settings(settings)
 
 
 def handle_choice(
@@ -1385,20 +1566,22 @@ def handle_choice(
         if result:
             output(result)
         return True
+    if item.key == "4":
+        output(view_indicators(settings, input_fn))
+        return True
     if item.key == "5":
         output(run_backtests_menu(settings, input_fn))
         return True
     if item.key == "6":
         output(compare_strategies_menu(settings, input_fn))
         return True
-    if item.key == "4":
-        output(view_indicators(settings, input_fn))
-        return True
     if item.key == "7":
         output(view_strategy_performance(settings, input_fn))
         return True
     if item.key == "8":
-        output(view_account(settings))
+        result = view_account(settings, input_fn, output)
+        if result:
+            output(result)
         return True
     if item.key == "9":
         output(draft_order(settings, input_fn, output))
@@ -1407,13 +1590,7 @@ def handle_choice(
         output(view_trade_history(settings, input_fn))
         return True
     if item.key == "11":
-        output(render_settings(settings))
-        return True
-    if item.needs_broker:
-        output(
-            f"{item.label}: IBKR not connected. Broker features arrive in Stage 2B "
-            "(paper accounts only)."
-        )
+        output(settings_menu(settings, input_fn))
         return True
     output(f"{item.label}: not implemented yet (planned for {item.planned_stage}).")
     return True
@@ -1422,11 +1599,6 @@ def handle_choice(
 def run(settings: Settings, input_fn: InputFn = input, output: OutputFn = print) -> None:
     """Run the interactive menu loop until the user quits or input ends."""
     output(BANNER)
-    if settings.data_source is DataSource.IBKR:
-        output(
-            "Note: DATA_SOURCE=ibkr is not available yet (Stage 2B). "
-            "Use DATA_SOURCE=synthetic or csv for now."
-        )
     keep_going = True
     while keep_going:
         output(render_menu())

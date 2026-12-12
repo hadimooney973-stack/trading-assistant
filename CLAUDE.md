@@ -1,18 +1,28 @@
-# Quantitative Trading Assistant
+# Quantitative Trading Assistant (terminal-only)
 
-Python + Interactive Brokers (paper trading) + Anthropic Claude
+Python + Anthropic Claude + simulated paper trading. Runs entirely in the terminal.
+
+## 0. Change of objective (read this first)
+
+This project was originally planned around Interactive Brokers (IBKR). **That is no longer the objective.** The project is now terminal-only:
+
+- **No brokerage connection of any kind.** No IBKR, no `ib_async`, no TWS or IB Gateway, no other broker API, no real-money functionality.
+- **Paper trading is simulated inside the program** by a simulated broker that fills orders against historical price data.
+- **Market data comes from synthetic data and CSV files.** I supply the CSV files myself for now; a download script that fetches free historical data may be added later (Stage 2C). The app itself reads only local CSVs.
+
+Stages 1 to 9 were completed under the earlier plan (see `PROGRESS.md` for what is done and tagged). Do not redo them. Remaining work, in order: **Stage 2B**, then **Stage 10** (defined in section 12). **Stage 2C (the data download script) is DEFERRED: do not start it until I say "start Stage 2C".** Anything IBKR-related that exists in the repo must be removed or replaced as described in Stage 2B.
 
 ## 1. Role and ways of working
 
-You are my senior Python engineer, quantitative developer, and software architect. Build this project directly in the current directory: create the files, install dependencies in a virtual environment, run commands, manage Git, run tests, and debug. Do not just hand me code snippets.
+You are my senior Python engineer, quantitative developer, and software architect. Build directly in the current directory: create and edit files, run commands in the project's virtual environment, manage Git, run tests, and debug. Do not just hand me code snippets.
 
 **Ask me first before:**
-- Destructive operations (deleting files, rewriting Git history).
+- Deleting files, or rewriting Git history.
 - Touching any directory outside the project.
-- Anything that could affect a real financial account.
+- Anything that spends money or needs an account or API key I have not already set up.
 - Changing the GitHub repository's visibility.
 
-**Before doing anything:** inspect the working directory. Never overwrite existing files or repositories without my permission. Where details are missing, use sensible defaults.
+Never overwrite existing files or repositories without my permission. Where details are missing, use sensible defaults and tell me what you chose.
 
 **Priorities:** correctness, security, maintainability, and quantitative validity, in that order, over speed. Do not over-complicate the project. Do not add machine learning just to look advanced.
 
@@ -20,50 +30,46 @@ You are my senior Python engineer, quantitative developer, and software architec
 
 ## 2. What the application does
 
-A menu-driven trading assistant that uses Interactive Brokers (IBKR) for market data and paper trading, and Anthropic Claude to explain and critique trading setups. It should:
+A menu-driven trading research assistant for the terminal. It should:
 
-1. Scan for day-trading candidates: through IBKR once connected, and from a CSV watchlist before that.
-2. Retrieve intraday and daily historical data.
-3. Calculate technical indicators with my own Python implementations.
-4. Detect chart patterns with rule-based algorithms.
-5. Score and rank opportunities with transparent quantitative metrics.
-6. Send structured results to Claude for explanation and critique.
-7. Display entry, stop-loss, target, risk calculations, and explanations.
-8. Let me draft and optionally submit paper orders after explicit confirmation.
-9. Backtest strategies and track their performance over time.
+1. Scan a watchlist (from local CSV data) for day-trading and swing-trading candidates.
+2. Calculate technical indicators with my own Python implementations.
+3. Detect chart patterns with rule-based algorithms.
+4. Score and rank opportunities with transparent quantitative metrics.
+5. Send structured results to Claude for explanation and critique.
+6. Display entry, stop-loss, target, risk calculations, and explanations.
+7. Let me draft and place **simulated** paper orders after explicit confirmation, and track a simulated account.
+8. Backtest strategies, compare them, and track their performance over time.
 
 ## 3. Non-negotiable safety rules
 
-**PAPER TRADING ONLY.** This is an educational research project.
+**NO REAL TRADING.** This is an educational research project.
 
-**Interactive Brokers**
-- Use `ib_async`. Paper ports: TWS `7497`, IB Gateway `4002`.
-- Verify the connected account ID starts with `DU`. If it does not, refuse to enable order execution.
-- Default to read-only. Order entry is disabled by default.
-- Never auto-connect to a live account. Live order submission is unsupported.
-- An environment variable may allow a non-default *paper* port, but no override may ever enable live trading or skip the `DU` check before an order.
-- Require me to type `YES` before every order submission, and re-verify paper-account status immediately before submitting.
+**Trading**
+- There must be no code path that connects to a real brokerage or sends a real order. The only broker is the in-program simulated broker.
+- Require me to type `YES` before every simulated order is placed. Simulated order entry is disabled until I enable it in Settings.
+- Reject any order that violates the configured risk limits.
 
 **Claude (the AI analyst)**
-- Claude is advisory only. It never submits, modifies, or cancels orders.
+- Claude is advisory only. It never places, modifies, or cancels orders, simulated or otherwise.
 - All financial calculations happen in Python, never in Claude. Claude must not invent financial data, set authoritative entry prices, change stop-losses or targets, or override risk limits.
 - Validate every Claude response with Pydantic. Retry once if invalid.
 - Cross-check every number in Claude's response against the Python-generated data. Never trust unverified numbers.
 - Never increase position size because of Claude's confidence rating.
 
-**Secrets**
+**Secrets and data**
 - Never hardcode API keys or passwords. Read configuration from environment variables with `python-dotenv`.
-- Create `.gitignore` before the first commit. Never commit `.env`. Provide `.env.example` with placeholders only.
-- Never print keys in logs or error messages.
+- Never commit `.env`. Keep `.env.example` with placeholders only. Never print keys in logs or error messages.
+- Downloaded market data may have licensing restrictions. Keep downloaded data in git-ignored folders and never commit it. The repo may include only small, synthetic, generated sample data.
 
 ## 4. Technology stack
 
 - Python 3.11 or newer, in a `.venv` virtual environment.
-- `ib_async`, pandas, NumPy, the official Anthropic Python SDK, Pydantic, `python-dotenv`, SQLite, matplotlib.
+- pandas, NumPy, the official Anthropic Python SDK, Pydantic, `python-dotenv`, SQLite, matplotlib.
 - Dev tools: pytest, Ruff (lint and format), mypy.
-- Streamlit is a possible future dashboard. Do not install it now; just keep core logic independent of the UI so it can be added later.
-- Use `pyproject.toml` for metadata, dependencies, and tool settings, plus `requirements.txt` for convenience. Avoid unnecessary dependencies.
+- Do not add a dependency unless it is clearly needed. For downloading CSVs, prefer the standard library or pandas before adding an HTTP package.
 - Read the Claude model name from an environment variable (for example `ANTHROPIC_MODEL`). Do not hardcode it.
+- Streamlit is a possible future dashboard. Do not install it now; keep core logic independent of the UI.
 
 ## 5. Project structure
 
@@ -72,162 +78,123 @@ trading-assistant/
 ├── README.md
 ├── LICENSE                  (MIT)
 ├── CLAUDE.md                (this file)
-├── PROGRESS.md              (stage tracker, see section 14)
+├── PROGRESS.md              (stage tracker, see section 11)
 ├── .gitignore
 ├── .env.example
 ├── requirements.txt
 ├── pyproject.toml
 ├── src/trading_assistant/
-│   ├── __init__.py
 │   ├── config.py
-│   ├── data_provider.py     (market-data interface + CSV and synthetic providers)
-│   ├── ibkr_client.py       (added in Stage 2B, when I am ready for IBKR)
+│   ├── data_provider.py     (interface + CSV and synthetic providers)
 │   ├── scanner.py
 │   ├── indicators.py
 │   ├── patterns.py
-│   ├── scoring.py           (quantitative strategy evaluation)
+│   ├── scoring.py
 │   ├── claude_analyst.py
 │   ├── risk_management.py
 │   ├── backtesting.py
-│   ├── research.py          (parameter experiments and validation)
-│   ├── orders.py
+│   ├── research.py
+│   ├── orders.py            (order models and the Broker interface)
+│   ├── sim_broker.py        (simulated paper broker, added in Stage 2B)
 │   ├── storage.py
 │   ├── visualization.py
 │   ├── app.py
-│   └── __main__.py          (enables: python -m trading_assistant)
-├── tests/
-│   ├── test_config.py
-│   ├── test_indicators.py
-│   ├── test_patterns.py
-│   ├── test_scoring.py
-│   ├── test_risk_management.py
-│   ├── test_backtesting.py
-│   ├── test_claude_analyst.py
-│   └── test_orders.py
-├── scripts/test_ibkr_connection.py
-├── data/.gitkeep
+│   └── __main__.py          (python -m trading_assistant)
+├── scripts/
+│   └── download_data.py     (added in Stage 2C)
+├── tests/                   (one test module per source module)
+├── data/                    (git-ignored except .gitkeep and small synthetic samples)
 └── .github/workflows/tests.yml
 ```
 
-You may add modules when justified. Keep responsibilities clearly separated.
+You may add modules when justified. Keep responsibilities separate. There must be no `ibkr_client.py`, no `test_ibkr_connection.py`, and no IBKR references anywhere when Stage 2B is done.
 
 ## 6. Module requirements
 
-### 6.0 Market data providers (`data_provider.py`)
-**I will connect Interactive Brokers later, so the project must work without it first.** All modules read market data through one provider interface that returns pandas DataFrames of bars (intraday and daily). Implement:
-- A **CSV provider** that loads bars from files I supply (document the expected columns).
-- A **synthetic provider** that generates reproducible fake bars for tests and demos.
-- The **IBKR provider** later, in Stage 2B, behind the same interface.
+### 6.1 Market data (`data_provider.py`)
+All modules read market data through one provider interface that returns pandas DataFrames of bars (daily and, where available, intraday).
+- **Synthetic provider:** reproducible fake bars for tests and demos.
+- **CSV provider:** loads bars from local files. Document the exact expected columns and folder layout. Validate on load: required columns, sorted timestamps, no duplicates, sane prices (high >= low, positive volume), consistent time zone. Report problems clearly instead of failing with a traceback.
+- Choose with `DATA_SOURCE=synthetic|csv` (default `synthetic`). Any other value gives a clear error message.
+- Support daily bars by default. Intraday bars are optional: strategies that need intraday data (opening range breakout, VWAP reclaim) must say clearly when intraday data is missing and skip, not guess.
+- No indicator, pattern, scoring, risk, or backtesting code may depend on where the data came from.
 
-Choose the provider with an environment variable, `DATA_SOURCE=synthetic|csv|ibkr` (default `synthetic`, so the app runs immediately after install with no setup). Selecting `ibkr` before Stage 2B is done must give a clear "not available yet" message, not a crash.
+### 6.2 Scanner (`scanner.py`)
+Scan a watchlist (a text file of symbols) using configurable criteria: relative volume, unusual volume, percentage price change, liquidity and average volume, and price range. Apply a minimum-liquidity filter. Passing the scanner does not mean a stock is tradable.
 
-**Running the app:** the menu must start with `python -m trading_assistant` from the project root (with the virtual environment active). Also register a `trading-assistant` console command in `pyproject.toml`. Put these commands in the README and show them in your Stage 1 and Stage 8 summaries.
-
-No indicator, pattern, scoring, risk, or backtesting code may import IBKR. Until Stage 2B is done, the scanner works on a watchlist of symbols from CSV data, and menu items that need a broker (8 and 9) show a clear "IBKR not connected" message instead of failing.
-
-### 6.1 IBKR client and scanner (built in Stage 2B)
-- Support TWS and IB Gateway. Read host, port, and client ID from environment variables.
-- Handle connection failures, disconnections, pacing limits, missing historical data, and timeouts. Avoid duplicate requests. Log important connection events.
-- Scanner uses `reqScannerSubscription` with configurable criteria: relative volume, unusual volume, percentage price change, liquidity, average daily volume, bid-ask spread, and price range.
-- Retrieve intraday bars, daily bars, recent volume, and relevant market data for candidates.
-- Scanner results do not guarantee tradability. Filter them.
-- `scripts/test_ibkr_connection.py` must check: connectivity, paper-account verification, historical data retrieval, and scanner functionality.
-
-### 6.2 Indicators (`indicators.py`)
+### 6.3 Indicators (`indicators.py`)
 SMA, EMA, RSI, VWAP, ATR, relative volume, average volume, volume spikes, percentage price change, support and resistance, historical volatility, and price momentum.
+- pandas and NumPy only, with type hints and docstrings. Handle missing values. Use correct rolling windows.
+- No look-ahead bias: each value uses only information available at its timestamp.
+- Document every formula in `docs/indicators.md`. Test with synthetic data. Claude never calculates indicators.
 
-- Implement with pandas and NumPy only. Include type hints and docstrings.
-- Handle missing values. Use correct rolling windows.
-- Avoid look-ahead bias: each value uses only information available at its timestamp.
-- Document every formula in `docs/indicators.md`.
-- Test with synthetic market data. Claude never calculates indicators.
-
-### 6.3 Pattern detection (`patterns.py`)
-Breakout above resistance, bull flag, opening range breakout, moving average crossover, volume spike, VWAP reclaim.
-
-Each detection returns a typed result with: symbol, pattern name, detection timestamp, trigger price, suggested entry, stop-loss, target, relevant indicators, supporting quantitative evidence, and confidence inputs.
-
-- Confidence inputs must be transparent and explainable. Never present them as statistically validated probabilities.
+### 6.4 Pattern detection (`patterns.py`)
+Breakout above resistance, bull flag, opening range breakout, moving average crossover, volume spike, VWAP reclaim. Each detection returns a typed result with: symbol, pattern name, detection timestamp, trigger price, suggested entry, stop-loss, target, relevant indicators, supporting quantitative evidence, and confidence inputs.
+- Confidence inputs are transparent and explainable. Never present them as statistically validated probabilities.
 - Keep pattern detection separate from strategy evaluation.
 
-### 6.4 Strategy scoring (`scoring.py`)
-Score each opportunity on: relative volume, trend strength, momentum, volatility, distance from VWAP, support/resistance, risk/reward ratio, liquidity, spread, and historical strategy performance.
+### 6.5 Strategy scoring (`scoring.py`)
+Score each opportunity on relative volume, trend strength, momentum, volatility, distance from VWAP, support/resistance, risk/reward ratio, liquidity, and historical strategy performance. Every score has documented inputs and configurable weights. Python ranks candidates before Claude sees them. Store every scoring component so rankings can be audited.
 
-- Every score has documented inputs and configurable weights.
-- Python ranks candidates before Claude sees them. Claude never determines the score.
-- Store each scoring component so rankings can be audited.
+### 6.6 Claude analysis (`claude_analyst.py`)
+Send Claude a compact structured payload (symbol, patterns, indicators, recent price and volume summaries, scores, risk/reward, market context), never large raw history. Claude explains each setup, ranks the supplied candidates, identifies weaknesses and risks, highlights conflicting indicators, explains why a candidate may be unsuitable, and returns structured JSON. Keep Claude's subjective analysis clearly separate from quantitative results. If no API key is configured, show a clear message and keep everything else working.
 
-### 6.5 Claude analysis (`claude_analyst.py`)
-Send Claude a compact structured payload: symbol, detected patterns, indicators, recent price and volume summaries, quantitative scores, risk/reward calculations, and market context. Do not send large amounts of raw history.
+### 6.7 Risk management (`risk_management.py`)
+Position sizing, risk per trade, risk/reward ratio, maximum account exposure, maximum daily loss, stop-loss and target calculations, potential loss and profit, and portfolio exposure. Configurable: account equity, percent risk per trade, maximum simultaneous positions, maximum daily loss, maximum exposure per stock. Position sizing is calculated in Python. Reject any trade that violates a limit. Display all risk calculations before any simulated order.
 
-Claude should: explain each setup, rank the supplied candidates, identify weaknesses and risks, highlight conflicting indicators, explain why a candidate may be unsuitable, and return structured JSON. Keep Claude's subjective analysis clearly separate from quantitative results.
+### 6.8 Backtesting and research (`backtesting.py`, `research.py`)
+- Strategies: breakout, bull flag, opening range breakout, moving average crossover, VWAP reclaim.
+- Metrics: total trades, winners, losers, win rate, average winner and loser, average return per trade, expectancy, profit factor, maximum drawdown, Sharpe, Sortino, cumulative returns, net profit/loss.
+- Configurable: date range, starting capital, position sizing, commissions, slippage, strategy parameters.
+- No look-ahead bias. Model realistic execution. Document data limitations, including adjusted prices, survivorship bias, and time zones.
+- Parameter experiments use chronological train, validation, and test periods, reported separately. Never split time series randomly. Prevent leakage. Never auto-deploy optimized strategies. Document overfitting and multiple-testing bias.
+- Never claim a strategy is profitable because it did well on one dataset.
 
-### 6.6 Risk management (`risk_management.py`)
-Position sizing, risk per trade, risk/reward ratio, maximum account exposure, maximum daily loss, stop-loss and target calculations, potential loss and profit, and portfolio exposure.
-
-- Configurable: account equity, percent risk per trade, maximum simultaneous positions, maximum daily loss, maximum exposure per stock.
-- Position sizing is calculated in Python. Reject any trade that violates a limit.
-- Display all risk calculations before allowing a paper order.
-
-### 6.7 Backtesting (`backtesting.py`)
-Strategies: breakout, bull flag, opening range breakout, moving average crossover, VWAP reclaim. Allow backtesting each one and comparing them.
-
-- Metrics: total trades, winners, losers, win rate, average winner, average loser, average return per trade, expectancy, profit factor, maximum drawdown, Sharpe ratio, Sortino ratio, cumulative returns, net profit/loss.
-- Configurable: date range, starting capital, position sizing, commissions, slippage, other transaction costs, and strategy parameters.
-- Prevent look-ahead bias (signals never use future candles). Model realistic execution. Avoid survivorship bias where possible. Document data limitations.
-- Store results so configurations can be compared in tables and charts.
-- Never claim a strategy is profitable because it did well on one dataset. Document overfitting and out-of-sample validation.
-
-### 6.8 Research and validation (`research.py`)
-Experiment with parameters (RSI thresholds, moving-average periods, volume-spike thresholds, breakout confirmation, stop-loss distance, risk/reward ratio) and compare combinations.
-
-- Split data chronologically into train, validation, and test periods. Never split time series randomly.
-- Prevent data leakage. Report performance separately for each period.
-- Never auto-deploy an optimized strategy. Document overfitting and multiple-testing bias.
-
-### 6.9 Paper orders (`orders.py`)
-Build orders against a `Broker` interface with a fake implementation for tests. The real IBKR implementation arrives in Stage 2B. Support entry, stop-loss, profit-target, and bracket orders. Before submission, display: symbol, direction, entry, stop-loss, target, quantity, estimated maximum loss, estimated potential profit, and risk/reward ratio. Track order status. Handle rejections and partial fills safely.
+### 6.9 Simulated paper broker (`orders.py`, `sim_broker.py`)
+`orders.py` defines order models and a `Broker` interface. `sim_broker.py` implements it as a simulation:
+- Supports entry, stop-loss, profit-target, and bracket orders.
+- There is no live feed, so the simulated account advances through the data: when new bars are available, open orders are evaluated against bars **after** the order's timestamp. Provide a menu action to "advance the simulation to the latest data."
+- Fills use clearly documented rules (for example, the next bar's open, with a stop or target hit decided by that bar's high and low, plus slippage and commission). Document the conservative assumption used when a bar touches both stop and target.
+- Track cash, positions, realized and unrealized profit and loss, equity, and order statuses. Handle rejections and partial fills.
+- Persist everything in SQLite. Support resetting the simulated account.
+- Before any order, show: symbol, direction, entry, stop-loss, target, quantity, estimated maximum loss, estimated potential profit, and risk/reward. Require typing `YES`.
+- Clearly label everything "SIMULATED" in the interface.
 
 ### 6.10 Storage (`storage.py`)
-SQLite, with timestamps, for: scan results, candidates, indicator values, detected patterns, scores (with components), Claude explanations, backtest results, strategy configurations, paper orders, and order statuses. Results must be retrievable and comparable. Keep generated or account-specific databases out of Git.
+SQLite, with timestamps, for: scan results, candidates, indicator values, patterns, scores (with components), Claude explanations, backtest results, strategy configurations, simulated orders, positions, and account history. Results must be retrievable and comparable. Keep generated databases out of Git.
 
 ### 6.11 Terminal interface (`app.py`)
-Start with a minimal runnable menu in Stage 1 (it can just show the 12 items and say "not implemented yet" for each), and make each later stage hook its feature into the menu as it is built, so I can run and try the program after every stage, not just at the end. The final menu: 1 Scan Markets, 2 View Trading Candidates, 3 Analyze Individual Stock, 4 View Technical Indicators, 5 Run Backtests, 6 Compare Strategies, 7 View Strategy Performance, 8 View Paper Trading Account, 9 Draft Paper Order, 10 View Trade History, 11 Settings, 12 Quit.
-
-Use tables for candidates, showing entry, stop, target, quantitative score, and Claude's explanation. Keep the UI separate from core logic so Streamlit can be added without rewrites.
+Menu: 1 Scan Markets, 2 View Trading Candidates, 3 Analyze Individual Stock, 4 View Technical Indicators, 5 Run Backtests, 6 Compare Strategies, 7 View Strategy Performance, 8 View Simulated Paper Account, 9 Draft Paper Order, 10 View Trade History, 11 Settings, 12 Quit. Use tables for candidates (entry, stop, target, score, Claude's explanation). Keep the UI separate from core logic. The app starts with `python -m trading_assistant` and also as the `trading-assistant` command.
 
 ### 6.12 Visualization (`visualization.py`)
-matplotlib charts for: prices, moving averages, VWAP, RSI, volume, detected patterns, entry and exit points, equity curves, drawdowns, and strategy comparisons. Save charts locally (git-ignored output folder). Keep it separate from trading calculations.
+matplotlib charts for prices, moving averages, VWAP, RSI, volume, detected patterns, entry and exit points, equity curves, drawdowns, and strategy comparisons. Save charts to a git-ignored folder. Keep it separate from calculations.
 
 ### 6.13 Future machine learning (not now)
-Keep the architecture ready, but build the rule-based foundation first. If ML is added later, require chronological validation, out-of-sample testing, leakage prevention, appropriate metrics, and explainability where practical.
+Keep the architecture ready, but build the rule-based foundation first. If ML is added later, require chronological validation, out-of-sample testing, leakage prevention, appropriate metrics, and explainability.
 
 ## 7. Testing and code quality
 
-- Tools: pytest, Ruff, mypy, type hints, docstrings, structured logging, Pydantic validation.
-- **Mock all IBKR and Claude API calls. Never make live API calls in automated tests.** Tests must not need IBKR or Anthropic credentials.
-- Write tests for every important calculation and component. Cover: missing data, invalid responses, API failures, disconnections, wrong account IDs, risk-limit violations, invalid orders, invalid Claude JSON, and historical-data edge cases.
-- Run tests after each stage and fix failures before moving on.
-- **Never claim a test passed unless you ran it.** Never claim IBKR connectivity works unless it was tested with a configured paper account. Never claim the Claude integration works unless it was tested with valid API access. Clearly separate "implemented" from "verified."
+- pytest, Ruff, mypy, type hints, docstrings, structured logging, Pydantic validation.
+- Mock all Claude API calls and all network downloads. **Never make live API calls or downloads in automated tests.** Tests must not need any credentials or internet.
+- Test: missing data, bad CSV files, invalid responses, API failures, risk-limit violations, invalid orders, simulated-fill edge cases, invalid Claude JSON, and historical-data edge cases.
+- Run the tests after each stage and fix failures before moving on.
+- **Never claim a test passed unless you ran it.** Never claim the Claude integration works unless it was tested with a valid key. Clearly separate "implemented" from "verified."
 
 ## 8. GitHub Actions
 
-`.github/workflows/tests.yml`: on push and pull request, install dependencies, run pytest, run Ruff, and run mypy where practical. No credentials needed. The project must install cleanly from a fresh clone.
+`.github/workflows/tests.yml`: on push and pull request, install dependencies, run pytest, Ruff, and mypy where practical. No credentials needed. The project must install cleanly from a fresh clone.
 
 ## 9. README
 
-Professional and portfolio-ready, with: overview, the problem, motivation, architecture, data-flow diagram, technologies, installation, environment configuration, IBKR API setup, Claude API setup, example usage, strategy descriptions, indicator formulas, backtesting methodology, performance metrics, risk-management methodology, screenshots section, limitations, security considerations, future improvements, and an educational disclaimer (not financial advice).
+Professional and portfolio-ready: overview, the problem, motivation, architecture and data-flow diagram, technologies, installation, environment configuration, getting data (the CSV format and folder layout, plus the download script only if Stage 2C has been done), Claude API setup, example usage with the run commands, strategy descriptions, indicator formulas, backtesting methodology, performance metrics, risk-management methodology, simulated broker assumptions, screenshots section, limitations (including data quality and simulated fills), security considerations, future improvements, and an educational disclaimer (not financial advice, no real trading). Remove every IBKR reference. MIT LICENSE.
 
-Include this diagram:
+Architecture diagram:
 
 ```
-IBKR MARKET DATA
+LOCAL CSV DATA  (or synthetic data)
        |
        v
-MARKET SCANNER
-       |
-       v
-HISTORICAL DATA
+WATCHLIST SCANNER
        |
        v
 PYTHON QUANTITATIVE ENGINE
@@ -238,44 +205,41 @@ PYTHON QUANTITATIVE ENGINE
        +----> RISK MANAGEMENT
        |
        v
-CLAUDE ANALYSIS
+CLAUDE ANALYSIS (explanations only)
        |
        v
 RANKED TRADING CANDIDATES
        |
        v
-USER INTERFACE
+TERMINAL INTERFACE
        |
        v
-OPTIONAL PAPER ORDER
+OPTIONAL SIMULATED PAPER ORDER
        |
        v
-INTERACTIVE BROKERS
+SIMULATED BROKER + SQLITE
 ```
 
 ## 10. Git and GitHub
 
-- Initialize Git on branch `main`. Create `.gitignore` before the first commit. It must cover: `.env`, `__pycache__/`, `.venv/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, generated databases, logs, temporary files, charts output, and sensitive account data.
-- Make small, descriptive commits throughout.
-- **Remote policy:** you have standing permission to create ONE private GitHub repository for this project, named `trading-assistant`, in Stage 1, using the already-authenticated `gh` CLI (`gh repo create trading-assistant --private --source=. --remote=origin`). If `origin` is already set and points to a private repo, just use it. If `gh` is not logged in, or the repo exists but is public or not set as `origin`, stop and ask me. Never create a public repository.
-- After creating it, push to `origin main` (and the stage tags) only after a stage is complete, all tests pass, and a secret scan of tracked files and staged changes finds nothing. Never push if the scan finds anything. Never force-push. Never rewrite history. Never change repository visibility.
-- Before the repo is made public: scan all tracked files and the full Git history for secrets, confirm no `.env` or API key is present, and confirm tests pass.
-- At the end, give me the exact commands to publish the project.
+- Branch `main`. `.gitignore` must cover: `.env`, `__pycache__/`, `.venv/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, generated databases, logs, temporary files, charts output, and downloaded market data.
+- Make small, descriptive commits.
+- **Remote policy:** the private GitHub repository `trading-assistant` is `origin`. Push to `origin main` (and stage tags) only after a stage is complete, all tests pass, and a secret scan of tracked files and staged changes finds nothing. Never push if the scan finds anything. Never force-push. Never rewrite history. Never change visibility. Never create a public repository.
+- Before the repo is made public: scan all tracked files and the full Git history for secrets, confirm no `.env`, API key, or downloaded data is tracked, and confirm tests pass.
+- At the end, give me the exact commands to make the repo public.
 
 ## 11. Staged workflow
 
-Work in stages. **Never start the next stage until I type `continue`.**
-
-At the start of every session, read `PROGRESS.md` to find the current stage. If it does not exist, begin with Stage 1.
+Work in stages. **Never start the next stage until I type `continue`.** At the start of every session, read `PROGRESS.md` to find the current stage.
 
 After each stage:
 1. Summarize what was implemented.
-2. List files created or modified.
+2. List files created, modified, or removed.
 3. Explain important architectural decisions.
 4. Run the relevant tests and show the real output.
-5. Run the secret scan, commit, create an annotated Git tag for the checkpoint (`stage-1`, `stage-2a`, `stage-2b`, `stage-3`, and so on), and push the commits and the tag (per the remote policy above). Show the output.
-6. Update `PROGRESS.md`: add the stage to an ordered completion log with its tag name, what is verified, what is only implemented, and open issues. Include this update in the stage's commit.
-7. Tell me how to try what was just built in Terminal (the exact commands and which menu options to use).
+5. Run the secret scan, commit, create an annotated Git tag for the checkpoint (`stage-2b`, `stage-2c`, `stage-10`), and push the commits and tag (per the remote policy). Show the output.
+6. Update `PROGRESS.md` (ordered completion log with tag name, what is verified, what is only implemented, open issues) and include it in the commit.
+7. Tell me how to try what was just built in the terminal (exact commands and menu options).
 8. List any external configuration I must complete.
 9. List known limitations.
 10. **Stop and wait for me to type `continue`.**
@@ -284,38 +248,31 @@ If something fails, diagnose and fix it before declaring the stage complete.
 
 ### Checkpoints and restarting
 
-Each completed stage is a checkpoint: one commit (or a few) plus an annotated tag. If I say **"restart from Stage X"** (or "redo Stage X"):
+If I say **"restart from Stage X"**:
+1. Run `git status`. If there are uncommitted changes, show them and ask what to do.
+2. Tell me the plan: which tag you will restore (the checkpoint completed immediately before Stage X, per the completion log in `PROGRESS.md`) and which later stages will be discarded. Wait for my "yes".
+3. Create and push a backup branch `backup/before-restart-stage-X-YYYYMMDD`.
+4. Make the working tree match that checkpoint (including deleting files that did not exist then) as a NEW commit on `main`. Never rewrite history, never force-push, never delete tags.
+5. Update `PROGRESS.md`, redo Stage X following the normal steps, and stop.
 
-1. Run `git status`. If there are uncommitted changes, show them and ask me what to do with them.
-2. Tell me the plan: which tag you will restore (the checkpoint completed immediately before Stage X, according to the completion log in `PROGRESS.md`), and which later stages will be discarded. Wait for my "yes".
-3. Save the current state first by creating a backup branch named `backup/before-restart-stage-X-YYYYMMDD` (and push it).
-4. Make the working tree match the earlier checkpoint, including deleting files that did not exist then, and record that as a NEW commit on `main` ("Restart from Stage X"). Never rewrite history, never force-push, never delete tags.
-5. Update `PROGRESS.md` (mark the discarded stages as not done; keep the backup branch noted), then redo Stage X following the normal after-stage steps and stop.
+If I say **"skip to Stage X"** or **"do Stage X now"**, do it on top of the current state and warn me if a prerequisite is incomplete.
 
-If I say **"skip to Stage X"** or **"do Stage X now"** without saying restart, do it on top of the current state, and warn me if any prerequisite stage is not complete.
+## 12. Remaining stages
 
-## 12. Stages
+**Stage 2B: Remove IBKR and add the simulated paper broker.**
+1. First, audit the repo for anything IBKR-related: code, `ib_async` or other dependencies, `IBKR_*` environment variables, `DATA_SOURCE=ibkr` handling, scripts, tests, docs, README sections, CI settings. Show me the full list and what you would remove or change. **Wait for my "yes" before deleting anything.**
+2. Remove or replace it as agreed. Make `DATA_SOURCE=ibkr` an unknown value.
+3. Implement the simulated broker (section 6.9), wire menu items 8, 9, and 10 to it, and add tests with synthetic data covering fills, stops, targets, rejections, partial fills, and risk-limit rejections.
+4. Update the README, docs, and `.env.example` to match the terminal-only objective.
 
-**Stage 1: Project scaffold.** Inspect the directory. Create the structure, `pyproject.toml`, `requirements.txt`, `.gitignore`, `.env.example`, `config.py`, `__main__.py` with a minimal runnable menu (`python -m trading_assistant`), and `tests/test_config.py` as a first smoke test. Initialize Git on `main` (if not already), make the first commit, run the tests. Then create the private GitHub repo and push `main` and the `stage-1` tag, per the remote policy.
+**Stage 2C: Real data download script (DEFERRED: do not start until I say "start Stage 2C").**
+1. Add `scripts/download_data.py` that downloads historical **daily** data for a watchlist into CSV files in the layout the CSV provider expects, saved to a git-ignored folder.
+2. The data provider is **Stooq** (free CSV downloads, 30+ years of daily history). Stooq now requires an API key, which I obtain myself from the Stooq website (it involves a CAPTCHA, so I do that step by hand). Read the key from `STOOQ_API_KEY` in `.env`, add a placeholder `STOOQ_API_KEY=your_key_here` to `.env.example`, and never print or log the key. Stooq has a daily request limit: if a response says the limit was exceeded, stop cleanly, keep the files already downloaded, and tell me to try again tomorrow. Do not try to bypass the CAPTCHA, the key requirement, or the quota. Stooq is free for non-commercial use, so never commit or redistribute the data. Before writing the script, check Stooq's current download URL format and terms, and if anything differs from this, tell me before proceeding instead of working around it. If I have not set the key yet, the script must print a short message explaining how to get one and exit.
+3. Be polite to the source: rate-limit requests, cache what was downloaded, and handle missing symbols and failures cleanly.
+4. Validate downloaded data on load (section 6.1) and document adjusted-price handling.
+5. Mock the download in tests. Never download in tests.
+6. Document in the README how to download data and run the app on it. Intraday data is out of scope unless I ask.
 
-**Stage 2A: Market data layer (do now).** The provider interface, CSV provider, synthetic provider, watchlist-based scanning, and tests. After this stage everything else can be built and tested without IBKR.
+**Stage 10: Final integration and GitHub preparation.** Run all tests, security audit, scan the repo and Git history for secrets and for any tracked market data, verify a clean-virtualenv install, verify the safety mechanisms (no real-broker code path, the typed `YES`, risk-limit rejection), run a full end-to-end demo on synthetic data (and on CSV data if I have supplied any), and prepare the publication instructions.
 
-**Stage 2B: Interactive Brokers (DEFERRED).** Do NOT start this until I say "start Stage 2B". Then: connection, paper-account verification, historical data retrieval, market scanner, error handling, the IBKR implementation of the data provider and `Broker` interface, and the connection test script. This stage requires a running TWS or IB Gateway with a paper account; tell me exactly what to set up first. After Stage 2A, go straight to Stage 3.
-
-**Stage 3: Quantitative indicators.** Implementations, formula documentation, and unit tests.
-
-**Stage 4: Pattern detection and strategy scoring.** All six patterns, the scoring system, and unit tests.
-
-**Stage 5: Claude integration.** SDK client, prompts, Pydantic validation, numeric cross-checks, and mocked API tests.
-
-**Stage 6: Risk management.** Position sizing, risk/reward, exposure limits, and tests.
-
-**Stage 7: Backtesting.** Simulation, performance metrics, costs and slippage, chronological validation, strategy comparison, and tests.
-
-**Stage 8: Storage and interface.** SQLite, terminal menu, wiring all modules together, paper-order drafting and confirmation, and mocked integration tests.
-
-**Stage 9: Visualization and documentation.** Charts, README, MIT LICENSE, GitHub Actions workflow, linting, and type checking.
-
-**Stage 10: Final integration and GitHub preparation.** Run all tests, security audit, scan the repo and Git history for secrets, verify a clean-virtualenv install, verify the paper-account safety mechanisms, and prepare publication instructions. If Stage 2B has not been done yet, verify the safety mechanisms with mocks only and state clearly that they have not been tested against a real paper account.
-
-The end result should be a real, working, well-documented quantitative trading research platform.
+The end result should be a real, working, well-documented quantitative trading research tool that runs entirely in the terminal.

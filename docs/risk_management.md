@@ -8,7 +8,7 @@ parameter, and a test pins its signature.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `ACCOUNT_EQUITY` | 100000 | Equity used for sizing (until IBKR provides the real value) |
+| `ACCOUNT_EQUITY` | 100000 | Starting cash of the simulated paper account |
 | `RISK_PER_TRADE_PCT` | 1.0 | Maximum loss per trade if the stop is hit, % of equity |
 | `MAX_OPEN_POSITIONS` | 3 | New trades are rejected at this many open positions |
 | `MAX_DAILY_LOSS_PCT` | 3.0 | Daily loss limit, % of equity |
@@ -66,13 +66,13 @@ reward/risk, remaining daily-loss room, and every check with its detail.
 `portfolio_exposure` summarizes total and per-symbol exposure, open risk, and
 today's P&L.
 
-Menus 2 (`Qty` column) and 3 (full breakdown per setup) display this today.
-Paper-order drafting (Stage 8) will show the same block before asking for `YES`.
+Menus 2 (`Qty` column) and 3 (full breakdown per setup) display this, and menu 9
+shows the same block before any simulated order asks for `YES`.
 
 ## Notes and limitations
 
-- Until IBKR (Stage 2B) or paper-order tracking (Stage 8) exists, sizing assumes
-  a flat account with `ACCOUNT_EQUITY`.
+- Sizing uses the simulated paper account's state (open positions, exposure,
+  today's P&L); see [paper_trading.md](paper_trading.md).
 - Stops are not guaranteed fills: gaps and fast markets can produce losses
   beyond the stop. The daily-loss room protects only against planned losses.
 - Long trades only. Currency, margin and borrow constraints are not modelled.

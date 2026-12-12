@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "trading-assistant"
 version = "0.1.0"
-description = "Educational quantitative trading research assistant: IBKR paper trading, rule-based analytics, and Claude-powered critique."
+description = "Educational, terminal-only quantitative trading research assistant: rule-based analytics, backtesting, simulated paper trading, and Claude-powered critique."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -19,7 +19,6 @@ classifiers = [
 ]
 dependencies = [
     "anthropic>=2.0",
-    "ib_async>=3.0",
     "matplotlib>=3.8",
     "numpy>=2.0",
     "pandas>=2.2",
@@ -60,7 +59,3 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "N", "RUF"]
 python_version = "3.11"
 strict = true
 files = ["src", "tests", "scripts"]
-
-[[tool.mypy.overrides]]
-module = ["ib_async.*"]
-ignore_missing_imports = true

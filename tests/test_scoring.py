@@ -83,7 +83,7 @@ def test_curves_are_well_formed() -> None:
 
 def test_component_raw_values() -> None:
     scored = score_candidate(ScoringInput(pattern=setup(), avg_dollar_volume=1e8))
-    assert len(scored.components) == 10
+    assert len(scored.components) == 9
     raw = {c.name: c.raw_value for c in scored.components}
     assert raw["relative_volume"] == 2.0
     # ((98 - 96) / 2 + (100 - 96) / 2) / 2 = 1.5
@@ -96,7 +96,7 @@ def test_component_raw_values() -> None:
 def test_unavailable_components_are_excluded_and_weights_renormalized() -> None:
     scored = score_candidate(ScoringInput(pattern=setup()))
     unavailable = {c.name for c in scored.components if not c.available}
-    assert unavailable == {"vwap_distance", "liquidity", "spread", "historical_performance"}
+    assert unavailable == {"vwap_distance", "liquidity", "historical_performance"}
     for c in scored.components:
         if not c.available:
             assert c.score is None and c.raw_value is None
@@ -150,11 +150,6 @@ def test_historical_performance_needs_enough_trades() -> None:
         "historical_performance"
     )
     assert comp.available and comp.score == pytest.approx(80.0)
-
-
-def test_spread_component_when_supplied() -> None:
-    comp = score_candidate(ScoringInput(pattern=setup(), spread_pct=0.1)).component("spread")
-    assert comp.available and comp.score == pytest.approx(70.0)
 
 
 def test_higher_relative_volume_never_lowers_score() -> None:
