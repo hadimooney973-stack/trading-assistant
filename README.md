@@ -16,6 +16,13 @@ there is no connection to any real brokerage.
 
 ![Daily price chart with moving averages, detected patterns, entry/stop/target, volume and RSI](docs/images/price_daily.png)
 
+**What is this project?** A terminal-only research tool for studying trading
+rules: Python does every calculation (indicators, patterns, scores, risk,
+simulated fills, backtests), Claude optionally explains the results, and orders
+are only ever simulated. For a plain-language description of what it does,
+where its data comes from, and what is tested versus not, read the
+[project overview](docs/PROJECT_OVERVIEW.md).
+
 ## Contents
 
 - [The problem and motivation](#the-problem-and-motivation)
@@ -297,6 +304,7 @@ Each topic has a detailed document:
 | Validation | Chronological 60/20/20 split, select on validation, test once, multiple-testing warnings | [docs/backtesting.md](docs/backtesting.md) |
 | Simulated broker | Fill rules, partial fills, accounting, safety rules, advance and reset | [docs/paper_trading.md](docs/paper_trading.md) |
 | Storage | SQLite schema (version 2) and migration | [docs/storage_and_orders.md](docs/storage_and_orders.md) |
+| Overview | What the project is, data sources, capabilities with test status, limitations | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) |
 
 **Indicator formulas (summary).**
 
@@ -344,6 +352,9 @@ like `Simulation evaluated through bars up to 2026-12-04 (1d).`
 - **Partial fills.** A bar fills at most 10% of its volume, and the rest stays
   working.
 - **Costs.** Every fill pays commission and fees (the backtester's cost model).
+- **Whole cents.** Order levels (entry, stop, target) are rounded to whole cents
+  before the risk check, and every simulated fill is a whole cent, rounded
+  against the trader (buys up, sells down; a limit buy never exceeds its limit).
 - Cash, positions, realized and unrealized P&L, equity history and every fill
   are stored in SQLite and survive restarts.
 - No queue position, market impact, halts, shorting, margin or corporate

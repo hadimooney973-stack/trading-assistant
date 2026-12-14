@@ -41,6 +41,7 @@ data, append new bars to your files and advance to evaluate them.
 | **Stop and target in the same bar** | **The stop is assumed to have been hit first.** Bar data cannot show the order, so the simulation assumes the worse outcome. |
 | **Exit size** | The whole filled quantity exits; any unfilled remainder of the entry is cancelled. |
 | **Costs** | The backtester's cost model on every fill: $0.005/share commission with a $1 minimum, plus 0.5 bps fees; slippage 5 bps. |
+| **Whole cents** | Order levels (entry, stop, target) are rounded to whole cents when the order is drafted, before the risk check. Every fill price is a whole cent rounded against the trader: buys up to the next cent, sells down; a limit buy never fills above its limit. |
 
 ### These fills are optimistic
 

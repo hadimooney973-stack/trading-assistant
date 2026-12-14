@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 2C complete.** Next: Stage 10 (final integration and GitHub
+Current stage: **Stage 2E complete** (documentation). Next: Stage 10 (final integration and GitHub
 preparation), started only after the user types `continue`.
 
 **Change of objective (2026-12-12):** the project is now terminal-only, with no
@@ -25,6 +25,7 @@ the current design; Git history and the earlier tags keep the original text.
 | 9 | Stage 9: Visualization and documentation | `stage-9` | 2026-12-11 | Done |
 | 10 | Stage 2B: Remove the brokerage integration; simulated paper broker | `stage-2b` | 2026-12-12 | Done |
 | 11 | Stage 2C: Stooq daily snapshot importer (revised design) | `stage-2c` | 2026-12-14 | Done |
+| 12 | Stage 2E: Project overview documentation | `stage-2e` | 2026-12-14 | Done |
 | – | Stage 10: Final integration and GitHub preparation | – | – | Not started |
 
 ### Stage 1: Project scaffold (`stage-1`)
@@ -309,6 +310,24 @@ exceeds the limit). Quantities were already whole shares.
 
 **Implemented but not verified:** none for this stage. Your own ~20-symbol
 import has not been run (by design).
+
+### Stage 2E: Project overview documentation (`stage-2e`)
+
+Documentation only (no code, dependency or configuration changes; there is no
+Stage 2D). Added `docs/PROJECT_OVERVIEW.md` for readers new to the project:
+what it is, the pipeline (Python calculations vs Claude explanations), the
+three data sources (synthetic, user CSV, the static Stooq daily snapshot) and
+what is sent to Claude, capabilities counted from the code with a status label
+each (Tested / Implemented, not verified / Not supported), limitations, and
+verification status. The README gains a "What is this project?" paragraph and
+an overview row in its documentation table.
+
+**Documentation corrected to match the code:** order levels and simulated
+fills have been whole cents since Stage 2C, but the README and
+`docs/paper_trading.md` did not say so; both now do.
+
+**Verified:** the full test suite, Ruff, Ruff format, strict mypy and the
+secret scans pass; only `docs/`, `README.md` and `PROGRESS.md` changed.
 
 ## Open issues / notes
 
