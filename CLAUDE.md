@@ -8,9 +8,9 @@ This project was originally planned around Interactive Brokers (IBKR). **That is
 
 - **No brokerage connection of any kind.** No IBKR, no `ib_async`, no TWS or IB Gateway, no other broker API, no real-money functionality.
 - **Paper trading is simulated inside the program** by a simulated broker that fills orders against historical price data.
-- **Market data comes from synthetic data and CSV files.** I supply the CSV files myself for now; a download script that fetches free historical data may be added later (Stage 2C). The app itself reads only local CSVs.
+- **Market data comes from synthetic data and local CSV files.** I supply the data myself: either my own CSV files, or symbols imported from a one-time Stooq bulk snapshot with `scripts/import_stooq.py` (Stage 2C). There is no downloader; the app and the importer read only local files.
 
-Stages 1 to 9 were completed under the earlier plan (see `PROGRESS.md` for what is done and tagged). Do not redo them. Remaining work, in order: **Stage 2B**, then **Stage 10** (defined in section 12). **Stage 2C (the data download script) is DEFERRED: do not start it until I say "start Stage 2C".** Anything IBKR-related that exists in the repo must be removed or replaced as described in Stage 2B.
+Stages 1 to 9 were completed under the earlier plan, and **Stage 2B** (IBKR removed, simulated broker added) and **Stage 2C** (local Stooq snapshot importer) under this one; see `PROGRESS.md` for what is done and tagged. Do not redo them. **Remaining work: Stage 10 only** (defined in section 12). Stage 2B removed everything IBKR-related; do not reintroduce it.
 
 ## 1. Role and ways of working
 
@@ -67,7 +67,7 @@ A menu-driven trading research assistant for the terminal. It should:
 - Python 3.11 or newer, in a `.venv` virtual environment.
 - pandas, NumPy, the official Anthropic Python SDK, Pydantic, `python-dotenv`, SQLite, matplotlib.
 - Dev tools: pytest, Ruff (lint and format), mypy.
-- Do not add a dependency unless it is clearly needed. For downloading CSVs, prefer the standard library or pandas before adding an HTTP package.
+- Do not add a dependency unless it is clearly needed. Do not add HTTP or broker packages: apart from the optional Claude API calls, the project has no network code.
 - Read the Claude model name from an environment variable (for example `ANTHROPIC_MODEL`). Do not hardcode it.
 - Streamlit is a possible future dashboard. Do not install it now; keep core logic independent of the UI.
 
@@ -101,7 +101,7 @@ trading-assistant/
 │   ├── app.py
 │   └── __main__.py          (python -m trading_assistant)
 ├── scripts/
-│   └── download_data.py     (added in Stage 2C)
+│   └── import_stooq.py      (Stage 2C: local Stooq snapshot importer)
 ├── tests/                   (one test module per source module)
 ├── data/                    (git-ignored except .gitkeep and small synthetic samples)
 └── .github/workflows/tests.yml
@@ -186,7 +186,7 @@ Keep the architecture ready, but build the rule-based foundation first. If ML is
 
 ## 9. README
 
-Professional and portfolio-ready: overview, the problem, motivation, architecture and data-flow diagram, technologies, installation, environment configuration, getting data (the CSV format and folder layout, plus the download script only if Stage 2C has been done), Claude API setup, example usage with the run commands, strategy descriptions, indicator formulas, backtesting methodology, performance metrics, risk-management methodology, simulated broker assumptions, screenshots section, limitations (including data quality and simulated fills), security considerations, future improvements, and an educational disclaimer (not financial advice, no real trading). Remove every IBKR reference. MIT LICENSE.
+Professional and portfolio-ready: overview, the problem, motivation, architecture and data-flow diagram, technologies, installation, environment configuration, getting data (the CSV format and folder layout, and how to import symbols from the local Stooq snapshot with `scripts/import_stooq.py`), Claude API setup, example usage with the run commands, strategy descriptions, indicator formulas, backtesting methodology, performance metrics, risk-management methodology, simulated broker assumptions, screenshots section, limitations (including data quality and simulated fills), security considerations, future improvements, and an educational disclaimer (not financial advice, no real trading). Remove every IBKR reference. MIT LICENSE.
 
 Architecture diagram:
 
@@ -265,13 +265,18 @@ If I say **"skip to Stage X"** or **"do Stage X now"**, do it on top of the curr
 3. Implement the simulated broker (section 6.9), wire menu items 8, 9, and 10 to it, and add tests with synthetic data covering fills, stops, targets, rejections, partial fills, and risk-limit rejections.
 4. Update the README, docs, and `.env.example` to match the terminal-only objective.
 
-**Stage 2C: Real data download script (DEFERRED: do not start until I say "start Stage 2C").**
-1. Add `scripts/download_data.py` that downloads historical **daily** data for a watchlist into CSV files in the layout the CSV provider expects, saved to a git-ignored folder.
-2. The data provider is **Stooq** (free CSV downloads, 30+ years of daily history). Stooq now requires an API key, which I obtain myself from the Stooq website (it involves a CAPTCHA, so I do that step by hand). Read the key from `STOOQ_API_KEY` in `.env`, add a placeholder `STOOQ_API_KEY=your_key_here` to `.env.example`, and never print or log the key. Stooq has a daily request limit: if a response says the limit was exceeded, stop cleanly, keep the files already downloaded, and tell me to try again tomorrow. Do not try to bypass the CAPTCHA, the key requirement, or the quota. Stooq is free for non-commercial use, so never commit or redistribute the data. Before writing the script, check Stooq's current download URL format and terms, and if anything differs from this, tell me before proceeding instead of working around it. If I have not set the key yet, the script must print a short message explaining how to get one and exit.
-3. Be polite to the source: rate-limit requests, cache what was downloaded, and handle missing symbols and failures cleanly.
-4. Validate downloaded data on load (section 6.1) and document adjusted-price handling.
-5. Mock the download in tests. Never download in tests.
-6. Document in the README how to download data and run the app on it. Intraday data is out of scope unless I ask.
+**Stage 2C: Local Stooq snapshot importer (DONE, tag `stage-2c`).**
+Stooq has announced it will end its free data service on 2027-01-01 (per its bulk-download page banner), so there is **no downloader, no API key, and no network code**. Instead, `scripts/import_stooq.py` (logic in `src/trading_assistant/stooq_import.py`) imports a one-time bulk snapshot that I downloaded and unzipped myself.
+1. **Daily bars only.** Intraday and hourly data are out of scope.
+2. **Source:** the unzipped snapshot at `~/stooq-data/daily` (override with `--source`), outside the repo and treated as **read-only**: never modify, move or delete anything there.
+3. **Import only the symbols I list** (`--symbols` and/or `--symbols-file`), never the whole snapshot. Write them in the CSV provider's layout (`<SYMBOL>_1d.csv` plus `watchlist.csv`) to git-ignored `data/stooq/` (override with `--dest`). Map Stooq's `_` (preferred shares) to `.`; keep `-` share classes.
+4. **Never round, modify or silently drop price data.** Copy prices and volumes as their original text; only reformat the date. A file with any problem (header, non-daily rows, unparseable or impossible values, duplicate or unsorted dates) is not imported and is reported with reasons. Empty files, unknown symbols and duplicates (keep the longer history) are reported in the import summary.
+5. **`--min-bars`** (default 2,500 daily bars, about 10 years) skips short histories and lists every skipped symbol with its bar count. Existing files are never overwritten without `--overwrite`. `--stocks-only` skips ETFs.
+6. **Metadata:** write `IMPORT_METADATA.json` next to the CSVs (git-ignored), recording the source, the snapshot date (latest bar 2026-12-11), that prices appear split- and dividend-adjusted (an inference from the data), the survivorship warning, a "do not append new bars" warning, and per-file bar counts, date ranges, source paths and SHA-256 hashes.
+7. **Caveat:** when the app runs on imported data, print "static adjusted snapshot to <date>; survivorship bias; not expected performance" at startup, on backtest, comparison and experiment results, and on charts.
+8. **Licensing:** Stooq data is for non-commercial use, so never commit or redistribute it. Keep `data/stooq/`, `*.us.txt` and `IMPORT_METADATA.json` git-ignored, and make the secret scan fail if any market data is tracked.
+9. **Tests** use small fake snapshot files only, never the real data and never the network.
+10. **Document in the README and `docs/data.md`:** the import commands, where the files go, that adjusted old prices will not match historical quotes, not to append new bars, and that survivorship bias plus my own watchlist choices bias backtest results upward.
 
 **Stage 10: Final integration and GitHub preparation.** Run all tests, security audit, scan the repo and Git history for secrets and for any tracked market data, verify a clean-virtualenv install, verify the safety mechanisms (no real-broker code path, the typed `YES`, risk-limit rejection), run a full end-to-end demo on synthetic data (and on CSV data if I have supplied any), and prepare the publication instructions.
 
