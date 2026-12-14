@@ -314,3 +314,6 @@ Stage-by-stage details are in [PROGRESS.md](../PROGRESS.md).
 - [Simulated paper trading](paper_trading.md)
 - [Claude integration](claude_integration.md)
 - [Storage and orders](storage_and_orders.md)
+- [Future Interactive Brokers integration](FUTURE_IBKR_INTEGRATION.md):
+  **roadmap only, not implemented and not tested**; nothing in the repository
+  connects to a broker

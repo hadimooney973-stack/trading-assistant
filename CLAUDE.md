@@ -9,8 +9,9 @@ This project was originally planned around Interactive Brokers (IBKR). **That is
 - **No brokerage connection of any kind.** No IBKR, no `ib_async`, no TWS or IB Gateway, no other broker API, no real-money functionality.
 - **Paper trading is simulated inside the program** by a simulated broker that fills orders against historical price data.
 - **Market data comes from synthetic data and local CSV files.** I supply the data myself: either my own CSV files, or symbols imported from a one-time Stooq bulk snapshot with `scripts/import_stooq.py` (Stage 2C). There is no downloader; the app and the importer read only local files.
+- **One documentation exception (roadmap only):** `docs/FUTURE_IBKR_INTEGRATION.md` may describe a possible future Interactive Brokers integration as an **untested roadmap**, clearly labelled "NOT IMPLEMENTED. NOT TESTED." It may be linked by one line in the README and listed in `docs/PROJECT_OVERVIEW.md` and `PROGRESS.md`. It adds no code, dependency, setting, environment variable or test, and it changes none of the safety rules in section 3. No code path to IBKR or any other broker may exist.
 
-Stages 1 to 9 were completed under the earlier plan, and **Stage 2B** (IBKR removed, simulated broker added) and **Stage 2C** (local Stooq snapshot importer) under this one; see `PROGRESS.md` for what is done and tagged. Do not redo them. **Remaining work: Stage 10 only** (defined in section 12). Stage 2B removed everything IBKR-related; do not reintroduce it.
+Stages 1 to 9 were completed under the earlier plan, and **Stage 2B** (IBKR removed, simulated broker added) and **Stage 2C** (local Stooq snapshot importer) under this one; see `PROGRESS.md` for what is done and tagged. Do not redo them. **Remaining work: Stage 10 only** (defined in section 12). Stage 2B removed everything IBKR-related; do not reintroduce it, apart from the documentation exception above.
 
 ## 1. Role and ways of working
 
@@ -107,7 +108,7 @@ trading-assistant/
 └── .github/workflows/tests.yml
 ```
 
-You may add modules when justified. Keep responsibilities separate. There must be no `ibkr_client.py`, no `test_ibkr_connection.py`, and no IBKR references anywhere when Stage 2B is done.
+You may add modules when justified. Keep responsibilities separate. There must be no `ibkr_client.py`, no `test_ibkr_connection.py`, and no IBKR references anywhere when Stage 2B is done, except the documentation exception in section 0.
 
 ## 6. Module requirements
 
@@ -186,7 +187,7 @@ Keep the architecture ready, but build the rule-based foundation first. If ML is
 
 ## 9. README
 
-Professional and portfolio-ready: overview, the problem, motivation, architecture and data-flow diagram, technologies, installation, environment configuration, getting data (the CSV format and folder layout, and how to import symbols from the local Stooq snapshot with `scripts/import_stooq.py`), Claude API setup, example usage with the run commands, strategy descriptions, indicator formulas, backtesting methodology, performance metrics, risk-management methodology, simulated broker assumptions, screenshots section, limitations (including data quality and simulated fills), security considerations, future improvements, and an educational disclaimer (not financial advice, no real trading). Remove every IBKR reference. MIT LICENSE.
+Professional and portfolio-ready: overview, the problem, motivation, architecture and data-flow diagram, technologies, installation, environment configuration, getting data (the CSV format and folder layout, and how to import symbols from the local Stooq snapshot with `scripts/import_stooq.py`), Claude API setup, example usage with the run commands, strategy descriptions, indicator formulas, backtesting methodology, performance metrics, risk-management methodology, simulated broker assumptions, screenshots section, limitations (including data quality and simulated fills), security considerations, future improvements, and an educational disclaimer (not financial advice, no real trading). Remove every IBKR reference, except the one-line link to the documentation exception in section 0. MIT LICENSE.
 
 Architecture diagram:
 

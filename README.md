@@ -465,6 +465,7 @@ Built in stages; see [PROGRESS.md](PROGRESS.md) for the log, separating what is
 - A Streamlit dashboard on top of the existing core modules.
 - Optional machine-learning models, only with chronological validation,
   leakage controls and explainability.
+- [Interactive Brokers integration roadmap](docs/FUTURE_IBKR_INTEGRATION.md): an untested roadmap only; today the project is terminal-only and every order is simulated.
 
 ## Disclaimer
 
