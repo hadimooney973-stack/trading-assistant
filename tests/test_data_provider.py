@@ -333,3 +333,20 @@ def test_factory_selects_provider() -> None:
     seeded = create_provider(load_settings({"SYNTHETIC_SEED": "7"}))
     assert isinstance(seeded, SyntheticDataProvider)
     assert seeded.config.seed == 7
+
+
+def test_csv_keeps_fractional_volume_and_many_decimals_exactly(tmp_path: Path) -> None:
+    """Adjusted data (e.g. the Stooq snapshot) must load without any rounding."""
+    write_csv(
+        tmp_path,
+        "ADJ_1d.csv",
+        "timestamp,open,high,low,close,volume\n"
+        "1984-09-07,0.0879482,0.0890278,0.0868865,0.0879482,111908300.37996171\n"
+        "2026-12-11,341.42,342.3525,338.15,338.65,41328814.25\n",
+    )
+    bars = CSVDataProvider(tmp_path).get_daily_bars("ADJ")
+    assert len(bars) == 2  # nothing dropped
+    assert bars["open"].iloc[0] == 0.0879482
+    assert bars["high"].iloc[1] == 342.3525
+    assert bars["volume"].iloc[0] == 111908300.37996171
+    assert bars["volume"].iloc[1] == 41328814.25

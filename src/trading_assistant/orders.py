@@ -25,6 +25,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -46,6 +47,27 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CONFIRMATION_WORD = "YES"
+TICK = Decimal("0.01")
+
+
+def round_to_cent(price: float) -> float:
+    """Nearest cent, half up (order levels: entry, stop, target)."""
+    return float(Decimal(repr(price)).quantize(TICK, rounding=ROUND_HALF_UP))
+
+
+def cent_up(price: float) -> float:
+    """Round up to the next cent (simulated buys pay at least this much)."""
+    return float(Decimal(repr(price)).quantize(TICK, rounding=ROUND_CEILING))
+
+
+def cent_down(price: float) -> float:
+    """Round down to the cent (simulated sells receive at most this much)."""
+    return float(Decimal(repr(price)).quantize(TICK, rounding=ROUND_FLOOR))
+
+
+def is_whole_cents(price: float) -> bool:
+    """True if ``price`` has no more than two decimals."""
+    return Decimal(repr(price)) == Decimal(repr(price)).quantize(TICK)
 
 
 class OrderStatus(StrEnum):
@@ -98,6 +120,9 @@ class OrderDraft(BaseModel):
             raise ValueError("only long orders are supported")
         if not self.stop_loss < self.entry_price < self.target:
             raise ValueError("long order requires stop_loss < entry_price < target")
+        for name in ("entry_price", "stop_loss", "target"):
+            if not is_whole_cents(getattr(self, name)):
+                raise ValueError(f"{name} must be in whole cents")
         return self
 
     @classmethod
@@ -287,7 +312,23 @@ class OrderManager:
         timeframe: BarSize = BarSize.DAY_1,
         entry_type: EntryType = EntryType.LIMIT,
     ) -> tuple[TradeRiskAssessment, OrderDraft | None]:
-        """Assess a proposal and, if approved, build a draft (not saved, not placed)."""
+        """Assess a proposal and, if approved, build a draft (not saved, not placed).
+
+        Entry, stop and target are rounded to whole cents **before** the risk
+        check, so the displayed risk figures describe the order actually placed.
+
+        Raises:
+            OrderSafetyError: If rounding to cents leaves invalid levels.
+        """
+        entry = round_to_cent(proposal.entry)
+        stop = round_to_cent(proposal.stop_loss)
+        target = round_to_cent(proposal.target)
+        if not stop < entry < target:
+            raise OrderSafetyError(
+                f"levels are too close together to trade in whole cents "
+                f"(stop {stop:.2f}, entry {entry:.2f}, target {target:.2f})"
+            )
+        proposal = proposal.model_copy(update={"entry": entry, "stop_loss": stop, "target": target})
         assessment = assess_trade(proposal, self.account_state(), self.risk)
         if not assessment.approved:
             return assessment, None

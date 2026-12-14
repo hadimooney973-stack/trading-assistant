@@ -209,6 +209,40 @@ are in [docs/data.md](docs/data.md). Keep downloaded market data in a
 git-ignored folder (everything under `data/` except the samples is ignored),
 because data vendors' licences usually forbid redistribution.
 
+### Importing the Stooq daily snapshot
+
+Stooq is ending its free data service on 2027-01-01, so nothing is downloaded
+from it. Instead, the importer reads a bulk **daily** snapshot you downloaded
+and unzipped yourself, read-only and with no network access, and converts only
+the symbols you list:
+
+```bash
+python scripts/import_stooq.py --symbols AAPL,MSFT,KO,SPY       # or --symbols-file my_list.txt
+DATA_SOURCE=csv CSV_DATA_DIR=data/stooq python -m trading_assistant
+```
+
+- **Where the files go:** `data/stooq/`, which is git-ignored. Each symbol gets a
+  `<SYMBOL>_1d.csv` file, alongside `watchlist.csv` and `IMPORT_METADATA.json`.
+- **Exact copy:** prices and volumes are copied exactly as written; nothing is
+  rounded, repaired or dropped.
+- **Bad and short files:** files with any problem are reported and not
+  imported. Symbols with fewer than `--min-bars` bars (default 2,500, about ten
+  years) are skipped and listed with their counts.
+- **Adjusted prices:** prices appear split- and dividend-adjusted (an inference
+  from the data). **Old prices will not match historical quotes**; for example,
+  AAPL's 1984 close is about $0.09.
+- **Do not append new bars** to imported files. The snapshot is static and
+  adjusted as of 2026-12-11, and new raw bars would not share its adjustment.
+- **Survivorship bias:** the snapshot omits companies delisted before mid-2026.
+  That, **plus your own choice of watchlist, biases backtest results upward**.
+  On this data the app prints "static adjusted snapshot to 2026-12-11;
+  survivorship bias; not expected performance" at startup and on backtest
+  results.
+- **Licence:** Stooq data is for non-commercial use, so never commit or
+  redistribute it. The secret scan fails if any market data is tracked.
+
+Details: [docs/data.md](docs/data.md#importing-the-stooq-daily-snapshot).
+
 ## Usage
 
 ```text
@@ -334,7 +368,7 @@ errors of zero. There is no real edge to find.
 ## Testing and quality
 
 ```bash
-pytest                                  # 370 tests; no credentials or internet needed
+pytest                                  # 409 tests; no credentials or internet needed
 ruff check . && ruff format --check .   # lint and formatting
 mypy                                    # strict type checking (src, tests, scripts)
 python scripts/scan_secrets.py --history
@@ -361,15 +395,19 @@ Built in stages; see [PROGRESS.md](PROGRESS.md) for the log, separating what is
   mocked).
 - Implemented, not yet verified live: the Claude integration needs credentials
   (one real call via `scripts/check_claude_analysis.py`).
-- Deferred: a script to download free historical daily data into the CSV
-  layout (Stage 2C).
+- Importer for a local Stooq daily snapshot (Stage 2C), verified on fake files
+  in tests and on a few real symbols by hand.
 
 ## Limitations
 
 - **Data.** The synthetic data is a random walk and shows no edge by
-  construction. CSV quality, split adjustment and time zones are the
-  supplier's responsibility. A fixed watchlist carries **survivorship bias**.
-  There is no holiday calendar and no bid-ask spread data.
+  construction. The imported Stooq snapshot is static (to 2026-12-11) and
+  adjusted, so old prices don't match historical quotes, and it omits delisted
+  companies (**survivorship bias**). That bias and your own watchlist choices
+  push backtest results **upward**. Per-share commissions are overstated on
+  deeply adjusted early history. For other CSV data, quality, adjustment and
+  time zones are the supplier's responsibility. There is no holiday calendar
+  and no bid-ask spread data.
 - **Simulated fills.** Optimistic, as described above: fills use the latest
   available bar, and there is no market impact beyond a volume cap.
 - **Backtests.** Bar data only: the intrabar order is unknown (the stop is
@@ -404,8 +442,10 @@ Built in stages; see [PROGRESS.md](PROGRESS.md) for the log, separating what is
 
 ## Future improvements
 
-- A download script for free historical daily data into the CSV layout
-  (Stage 2C, deferred).
+- Always compare against buy-and-hold on the same symbols, side by side in
+  every report.
+- Point-in-time data that includes delisted companies, to remove survivorship
+  bias.
 - Time-of-day-adjusted intraday scanning and short setups.
 - A more conservative fill option for the simulated broker (next bar's open for
   market entries).

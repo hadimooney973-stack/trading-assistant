@@ -160,7 +160,8 @@ def test_limit_fills_at_better_open_when_bar_gaps_below_it() -> None:
     ids = broker.place_bracket(draft(entry=98.0, stop=94.0, kind=EntryType.LIMIT))
     provider.add_bars("AAA", [(96.0, 97.0, 95.5, 96.5, 1_000_000.0)])
     broker.advance()
-    assert broker.order_status(ids).avg_fill_price == pytest.approx(96.0 * (1 + SLIP))
+    # 96.0 * 1.001 = 96.096 -> rounded up to the next cent for a buy.
+    assert broker.order_status(ids).avg_fill_price == pytest.approx(96.10)
 
 
 def test_working_entry_cancelled_if_bar_opens_at_or_below_stop() -> None:
@@ -195,9 +196,10 @@ def test_exits_only_on_bars_after_the_fill_and_target_has_no_slippage() -> None:
 @pytest.mark.parametrize(
     ("bar", "reason", "price"),
     [
-        ((99.0, 100.0, 94.0, 96.0, 1e6), "stop", 95.0 * (1 - SLIP)),
-        ((100.0, 112.0, 90.0, 100.0, 1e6), "stop", 95.0 * (1 - SLIP)),  # both: stop first
-        ((93.0, 94.0, 92.0, 93.5, 1e6), "gap through stop", 93.0 * (1 - SLIP)),
+        # Sells round down to the cent: 95 * 0.999 = 94.905 -> 94.90.
+        ((99.0, 100.0, 94.0, 96.0, 1e6), "stop", 94.90),
+        ((100.0, 112.0, 90.0, 100.0, 1e6), "stop", 94.90),  # both: stop first
+        ((93.0, 94.0, 92.0, 93.5, 1e6), "gap through stop", 92.90),  # 92.907 -> 92.90
         ((112.0, 113.0, 111.0, 112.5, 1e6), "gap through target", 112.0),
     ],
 )
@@ -381,3 +383,28 @@ def test_unknown_order_ids_are_refused() -> None:
 def test_participation_rate_validated() -> None:
     with pytest.raises(ValueError):
         SimConfig(participation_rate=0)
+
+
+# --- Whole cents -------------------------------------------------------------------------
+
+
+def test_every_fill_is_in_whole_cents_even_on_adjusted_prices() -> None:
+    # Adjusted data has 3+ decimals; fills must still be whole cents.
+    odd: Row = (100.1234, 101.5678, 99.4321, 100.3333, 1e6)
+    broker, provider, storage = make(rows=[odd, odd])
+    broker.place_bracket(draft(entry=100.0, stop=95.0, target=110.0))
+    provider.add_bars("AAA", [(96.7777, 97.0, 94.1111, 95.5555, 1e6)])
+    broker.advance()
+    for fill in storage.sim_fills():
+        assert round(fill["price"], 2) == fill["price"], fill
+    buy, sell = storage.sim_fills()
+    assert buy["price"] == pytest.approx(100.44)  # 100.3333 * 1.001 = 100.4336 -> up
+    assert sell["price"] == pytest.approx(94.90)  # stop 95 * 0.999 -> down
+
+
+def test_limit_buy_never_exceeds_limit_after_rounding() -> None:
+    # Close 99.995: 99.995 * 1.001 = 100.095 -> 100.10, capped at the 100.00 limit.
+    near: Row = (99.995, 100.5, 99.5, 99.995, 1e6)
+    broker, _, _ = make(rows=[near, near])
+    ids = broker.place_bracket(draft(entry=100.0, kind=EntryType.LIMIT))
+    assert broker.order_status(ids).avg_fill_price == pytest.approx(100.0)

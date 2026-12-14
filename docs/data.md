@@ -65,6 +65,75 @@ prevents path traversal through file names.
 `data/sample/` holds synthetic sample files in this format (5 symbols, about
 2 years of daily bars and 10 sessions of 5-minute bars).
 
+## Importing the Stooq daily snapshot
+
+Stooq is ending its free data service on 2027-01-01, so the project does **not**
+download anything. Instead, `scripts/import_stooq.py` imports symbols you list
+from a bulk **daily** snapshot that you downloaded and unzipped yourself
+(default `~/stooq-data/daily`). It never modifies the snapshot and makes no
+network requests. Intraday and hourly data are out of scope.
+
+```bash
+python scripts/import_stooq.py --symbols AAPL,MSFT,KO,SPY
+python scripts/import_stooq.py --symbols-file my_symbols.txt   # one per line, # comments
+DATA_SOURCE=csv CSV_DATA_DIR=data/stooq python -m trading_assistant
+```
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--symbols`, `--symbols-file` | (required) | Only these symbols are imported |
+| `--source` | `~/stooq-data/daily` | The unzipped snapshot (read-only) |
+| `--dest` | `data/stooq` | Output folder (git-ignored) |
+| `--min-bars` | 2500 (~10 years) | Shorter histories are skipped and listed with their bar counts |
+| `--stocks-only` | off | Skip ETFs |
+| `--overwrite` | off | Replace existing files that differ (never done silently) |
+
+**Snapshot format** (inspected 2026-12-14):
+
+- **Files:** `data/daily/us/<exchange> <stocks|etfs>/[1|2|3/]<symbol>.us.txt`, with 13,507
+  files and 13,505 unique symbols.
+- **Header:** `<TICKER>,<PER>,<DATE>,<TIME>,<OPEN>,<HIGH>,<LOW>,<CLOSE>,<VOL>,<OPENINT>`.
+- **Fields:** `PER` is always `D` and `TIME` always `000000`, so the files hold dates
+  only, with no time zone. Dates are US session dates, stamped at midnight New
+  York time by the app.
+- **Symbols:** `_` marks preferred shares; the app uses `.` instead
+  (`FITB_K` → `FITB.K`). `-` share classes are kept (`BIO-B`).
+- **History:** from 1962 to 2026-12-11. Most symbols start after 2000.
+
+**What the importer guarantees**
+
+- Prices and volumes are copied as their **original text**. There's no
+  rounding and no float round trip; only the date is reformatted
+  (`20261211` → `2026-12-11`).
+- A file with any problem (unexpected header, non-daily rows, unparseable or
+  impossible values, duplicate or unsorted dates) is **not imported**. It's
+  reported with line numbers, and nothing is repaired or dropped. Empty files,
+  unknown symbols and resolved duplicates are listed in the summary.
+- It writes `watchlist.csv` (the imported symbols) and `IMPORT_METADATA.json`
+  (source, snapshot date, adjustment note, survivorship warning, and each file's
+  bar count, date range, source path and SHA-256).
+
+**Caveats you must keep in mind**
+
+- **Adjusted prices.** Prices appear split- and dividend-adjusted (inferred
+  from the data; the source does not document it), and volumes are fractional
+  because they are adjusted too. Old prices will **not** match historical
+  quotes; for example, AAPL's 1984 close is about $0.09. Returns are
+  total-return-like, which is appropriate for backtests.
+- **Do not append new bars** to imported files. The snapshot is static and
+  adjusted as of 2026-12-11; new raw bars would not share its adjustment, and
+  the next dividend or split would make the series inconsistent.
+- **Survivorship bias.** Every file's last bar is between 2026-07-01 and
+  2026-12-11, so companies delisted earlier are missing. Combined with a
+  hand-picked watchlist (you tend to pick names you know did well), this biases
+  backtest results **upward**. When the app runs on this data it prints
+  "static adjusted snapshot to 2026-12-11; survivorship bias; not expected
+  performance" at startup and on backtest results.
+- **Licence.** Stooq data is provided for non-commercial use. Never commit,
+  publish or redistribute it. `data/stooq/`, `*.us.txt` and
+  `IMPORT_METADATA.json` are git-ignored, and the secret scan fails if any
+  market data is tracked.
+
 ## Synthetic market model
 
 `SyntheticDataProvider` generates bars deterministically from

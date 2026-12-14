@@ -311,3 +311,38 @@ def test_no_broker_or_network_code_anywhere(module: str) -> None:
 def test_only_the_claude_analyst_talks_to_the_network() -> None:
     users = [m for m in ALL_MODULES if "anthropic" in imported_modules(m)]
     assert users == ["claude_analyst"]
+
+
+# --- Whole cents and whole shares -----------------------------------------------------------
+
+
+def test_cent_helpers() -> None:
+    from trading_assistant.orders import cent_down, cent_up, is_whole_cents, round_to_cent
+
+    assert round_to_cent(9.4065) == 9.41 and round_to_cent(9.4049) == 9.40
+    assert cent_up(100.0001) == 100.01 and cent_down(100.0099) == 100.0
+    assert cent_up(100.10) == 100.10 and cent_down(94.905) == 94.90
+    assert is_whole_cents(12.5) and not is_whole_cents(12.505)
+
+
+def test_drafts_must_be_in_whole_cents() -> None:
+    with pytest.raises(ValidationError, match="whole cents"):
+        OrderDraft.model_validate(make_draft().model_dump() | {"stop_loss": 47.995})
+
+
+def test_drafting_rounds_levels_to_cents_before_the_risk_check() -> None:
+    mgr, _ = manager(FakeBroker())
+    proposal = TradeProposal(symbol="AAA", entry=50.004, stop_loss=48.0066, target=54.0049)
+    assessment, draft = mgr.draft(proposal)
+    assert draft is not None
+    assert (draft.entry_price, draft.stop_loss, draft.target) == (50.0, 48.01, 54.0)
+    # The risk figures describe the rounded order actually placed.
+    assert assessment.proposal.stop_loss == 48.01
+    assert isinstance(draft.quantity, int) and draft.quantity == 400
+
+
+def test_levels_that_collapse_after_rounding_are_refused() -> None:
+    mgr, _ = manager(FakeBroker())
+    proposal = TradeProposal(symbol="AAA", entry=1.004, stop_loss=1.001, target=1.2)
+    with pytest.raises(OrderSafetyError, match="whole cents"):
+        mgr.draft(proposal)

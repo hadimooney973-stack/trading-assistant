@@ -26,6 +26,8 @@ Fill rules (documented in ``docs/paper_trading.md``):
   the whole filled quantity and cancels any unfilled remainder.
 * **Costs**: the backtester's cost model (per-share commission with a minimum,
   plus fees) on every fill.
+* **Cents**: every fill price is a whole cent, rounded against the trader:
+  buys up to the next cent, sells down. Order levels are already whole cents.
 
 Everything (orders, fills, account settings, equity snapshots) is stored in
 SQLite, so the account survives restarts and can be reset.
@@ -52,6 +54,8 @@ from trading_assistant.orders import (
     OrderSafetyError,
     OrderStatus,
     OrderUpdate,
+    cent_down,
+    cent_up,
 )
 from trading_assistant.risk_management import Position
 from trading_assistant.storage import Storage
@@ -296,7 +300,7 @@ class SimulatedBroker(Broker):
             raise SimulatedRejectionError(
                 f"latest close {close:,.2f} is at or above the target {draft.target:,.2f}"
             )
-        expected = close * (1 + self.config.costs.slippage_bps / 1e4)
+        expected = cent_up(close * (1 + self.config.costs.slippage_bps / 1e4))
         if draft.entry_type is EntryType.LIMIT:
             expected = min(expected, draft.entry_price)
         needed = draft.quantity * expected + self.config.costs.side_cost(draft.quantity, expected)
@@ -333,7 +337,7 @@ class SimulatedBroker(Broker):
         )
 
     def _placement_price(self, order: dict[str, Any], close: float) -> float | None:
-        slipped = close * (1 + self.config.costs.slippage_bps / 1e4)
+        slipped = cent_up(close * (1 + self.config.costs.slippage_bps / 1e4))
         if order["entry_type"] == EntryType.MARKET.value:
             return slipped
         limit = float(order["limit_price"])
@@ -433,11 +437,11 @@ class SimulatedBroker(Broker):
             else:
                 price: float | None = None
                 if order["entry_type"] == EntryType.MARKET.value:
-                    price = o * (1 + slip)
+                    price = cent_up(o * (1 + slip))
                 else:
                     limit = float(order["limit_price"])
                     if o <= limit:
-                        price = min(limit, o * (1 + slip))
+                        price = min(limit, cent_up(o * (1 + slip)))
                     elif lo <= limit:
                         price = limit
                 if price is not None:
@@ -455,11 +459,11 @@ class SimulatedBroker(Broker):
             exit_price: float | None = None
             reason = ""
             if o <= stop:
-                exit_price, reason = o * (1 - slip), "gap through stop"
+                exit_price, reason = cent_down(o * (1 - slip)), "gap through stop"
             elif o >= target:
-                exit_price, reason = o, "gap through target"
+                exit_price, reason = cent_down(o), "gap through target"
             elif lo <= stop:
-                exit_price, reason = stop * (1 - slip), "stop"
+                exit_price, reason = cent_down(stop * (1 - slip)), "stop"
             elif h >= target:
                 exit_price, reason = target, "target"
             if exit_price is not None:

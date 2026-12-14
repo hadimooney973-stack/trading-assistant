@@ -108,6 +108,17 @@ synthetic data is useful for showing what overfitting looks like.
 
 ## Data limitations
 
+- **Adjusted price levels in dollars** (imported Stooq data, see `docs/data.md`):
+  - **Ratio-based logic is unaffected.** Indicators, patterns, stops in ATR,
+    position sizing as a percentage of equity, and slippage and fees in bps are
+    all invariant to adjustment.
+  - **Per-share commission is not.** The cost model's $0.005 per share with a $1
+    minimum uses the dollar level. On deeply adjusted early history it
+    overstates costs; AAPL's adjusted 1984 price is about $0.09, so $0.005 is
+    about 5.7% per side. Prefer recent periods for cost-sensitive comparisons.
+  - **Buy-and-hold figures are adjusted total returns.** They are not price
+    returns.
+
 - **Survivorship bias**: a watchlist of current symbols omits delisted names,
   which overstates historical performance. Use point-in-time universes when
   available.

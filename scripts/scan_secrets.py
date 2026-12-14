@@ -30,6 +30,17 @@ PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 FORBIDDEN_FILES = re.compile(r"(^|/)\.env($|\.(?!example$))")
+# Market data must never be committed: raw Stooq files, import metadata, and
+# anything under data/ except the placeholder and the synthetic samples.
+MARKET_DATA = re.compile(r"(\.us\.txt$)|((^|/)IMPORT_METADATA\.json$)")
+ALLOWED_DATA = re.compile(r"^data/(\.gitkeep|sample/.+)$")
+
+
+def is_market_data(path: str) -> bool:
+    """True for files that look like imported or downloaded market data."""
+    if MARKET_DATA.search(path):
+        return True
+    return path.startswith("data/") and not ALLOWED_DATA.match(path)
 
 
 def _git(*args: str) -> str:
@@ -57,6 +68,9 @@ def scan_working_files() -> list[str]:
         if FORBIDDEN_FILES.search(path):
             findings.append(f"{path}: environment file must not be tracked")
             continue
+        if is_market_data(path):
+            findings.append(f"{path}: market data must not be committed")
+            continue
         if path == "scripts/scan_secrets.py":
             continue  # contains the patterns themselves
         try:
@@ -81,6 +95,11 @@ def scan_history() -> list[str]:
         f"history: {name}: environment file was committed"
         for name in set(names.splitlines())
         if name and FORBIDDEN_FILES.search(name)
+    ]
+    findings += [
+        f"history: {name}: market data was committed"
+        for name in set(names.splitlines())
+        if name and is_market_data(name)
     ]
     return findings
 

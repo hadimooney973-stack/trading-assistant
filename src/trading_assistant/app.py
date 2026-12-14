@@ -53,6 +53,7 @@ from trading_assistant.orders import (
     Broker,
     EntryType,
     OrderManager,
+    OrderSafetyError,
 )
 from trading_assistant.patterns import PatternName, detect_patterns
 from trading_assistant.research import (
@@ -72,6 +73,7 @@ from trading_assistant.risk_management import (
 from trading_assistant.scanner import ScanMetrics, ScanResult, scan_watchlist
 from trading_assistant.scoring import ScoredCandidate
 from trading_assistant.sim_broker import SimulatedBroker
+from trading_assistant.stooq_import import snapshot_caveat
 from trading_assistant.storage import Storage
 from trading_assistant.visualization import (
     plot_equity_curve,
@@ -290,8 +292,22 @@ def _chart_line(make: Callable[[], Path]) -> str:
         return "\nChart could not be created (see the log file)."
 
 
+def data_caveat(settings: Settings) -> str | None:
+    """Caveat for data imported from the static snapshot (``None`` otherwise)."""
+    if settings.data_source is not DataSource.CSV:
+        return None
+    return snapshot_caveat(settings.csv_data_dir)
+
+
+def _caveat_line(caveat: str | None) -> list[str]:
+    return [f"Data: {caveat}."] if caveat else []
+
+
 def _caveat(settings: Settings) -> str:
-    return "Synthetic data" if settings.data_source is DataSource.SYNTHETIC else ""
+    """Short caveat printed on charts."""
+    if settings.data_source is DataSource.SYNTHETIC:
+        return "Synthetic data"
+    return data_caveat(settings) or ""
 
 
 def _safe_save(settings: Settings, action: Callable[[Storage], _T]) -> _T | None:
@@ -876,7 +892,7 @@ def render_metrics(m: BacktestMetrics) -> str:
     return format_table(["Metric", "Value"], rows, left=frozenset({0, 1}))
 
 
-def render_backtest(result: BacktestResult) -> str:
+def render_backtest(result: BacktestResult, caveat: str | None = None) -> str:
     """Format one backtest run."""
     cfg = result.config
     reasons: dict[str, int] = {}
@@ -884,6 +900,7 @@ def render_backtest(result: BacktestResult) -> str:
         reasons[t.exit_reason] = reasons.get(t.exit_reason, 0) + 1
     lines = [
         "",
+        *_caveat_line(caveat),
         f"BACKTEST: {cfg.strategy.value} on {cfg.timeframe.value} bars, "
         f"{len(result.symbols)} symbols, capital {cfg.starting_capital:,.0f} "
         f"(equal sleeves), sizing {cfg.sizing.value}",
@@ -970,11 +987,13 @@ def run_backtests_menu(settings: Settings, input_fn: InputFn) -> str:
                 caveat=f"Backtest trades ({strategy.value})",
             )
         )
-    return render_backtest(result) + saved + charts
+    return render_backtest(result, data_caveat(settings)) + saved + charts
 
 
 def render_comparison(
-    results: list[BacktestResult], by_period: Mapping[str, list[BacktestResult]]
+    results: list[BacktestResult],
+    by_period: Mapping[str, list[BacktestResult]],
+    caveat: str | None = None,
 ) -> str:
     """Side-by-side strategy table, plus expectancy per chronological period."""
     headers = [
@@ -1026,6 +1045,7 @@ def render_comparison(
     return "\n".join(
         [
             "",
+            *_caveat_line(caveat),
             title,
             format_table(headers, rows, left=frozenset({0})),
             "",
@@ -1038,10 +1058,11 @@ def render_comparison(
     )
 
 
-def render_experiment(report: ExperimentReport) -> str:
+def render_experiment(report: ExperimentReport, caveat: str | None = None) -> str:
     """Format a parameter experiment."""
     lines = [
         "",
+        *_caveat_line(caveat),
         f"PARAMETER EXPERIMENT: {report.strategy.value} (select on validation "
         f"{report.selection_metric}, min {report.min_trades} trades per period)",
         "Periods: " + ", ".join(f"{p.name} {p.start}..{p.end}" for p in report.periods),
@@ -1128,7 +1149,7 @@ def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
                     by_period, settings.output_dir, caveat=_caveat(settings)
                 )
             )
-            return render_comparison(results, by_period) + chart
+            return render_comparison(results, by_period, data_caveat(settings)) + chart
         strategy = _choose_strategy(input_fn, timeframe)
         if strategy is None:
             return "Compare Strategies: cancelled or invalid strategy."
@@ -1141,7 +1162,7 @@ def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
         )
         experiment_id = _safe_save(settings, lambda st: st.save_experiment(report))
         saved = f"\nSaved as experiment #{experiment_id}." if experiment_id else ""
-        return render_experiment(report) + saved
+        return render_experiment(report, data_caveat(settings)) + saved
     except (DataError, ValueError) as exc:
         return f"Compare Strategies: {exc}"
 
@@ -1397,7 +1418,10 @@ def draft_order(settings: Settings, input_fn: InputFn, output: OutputFn) -> str:
             manager = OrderManager(
                 broker, orders_enabled(settings, storage), settings.risk, storage
             )
-            assessment, draft = manager.draft(proposal, source, timeframe, entry_type)
+            try:
+                assessment, draft = manager.draft(proposal, source, timeframe, entry_type)
+            except OrderSafetyError as exc:
+                return f"Draft Paper Order: not drafted: {exc}."
             lines = [
                 "",
                 f"SIMULATED ORDER PREVIEW: {chosen['symbol']} ({source})",
@@ -1599,6 +1623,9 @@ def handle_choice(
 def run(settings: Settings, input_fn: InputFn = input, output: OutputFn = print) -> None:
     """Run the interactive menu loop until the user quits or input ends."""
     output(BANNER)
+    caveat = data_caveat(settings)
+    if caveat:
+        output(f"Data: {caveat}.")
     keep_going = True
     while keep_going:
         output(render_menu())

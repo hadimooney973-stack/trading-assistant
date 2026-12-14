@@ -1,8 +1,7 @@
 # Progress
 
-Current stage: **Stage 2B complete.** Next: Stage 10 (final integration and GitHub
-preparation), started only after the user types `continue`. Stage 2C (data
-download script) is deferred until the user says "start Stage 2C".
+Current stage: **Stage 2C complete.** Next: Stage 10 (final integration and GitHub
+preparation), started only after the user types `continue`.
 
 **Change of objective (2026-12-12):** the project is now terminal-only, with no
 brokerage connection of any kind. Paper trading is simulated inside the program.
@@ -25,7 +24,7 @@ the current design; Git history and the earlier tags keep the original text.
 | 8 | Stage 8: Storage and interface | `stage-8` | 2026-12-10 | Done (broker path verified with a fake broker only) |
 | 9 | Stage 9: Visualization and documentation | `stage-9` | 2026-12-11 | Done |
 | 10 | Stage 2B: Remove the brokerage integration; simulated paper broker | `stage-2b` | 2026-12-12 | Done |
-| – | Stage 2C: Data download script | – | – | Deferred |
+| 11 | Stage 2C: Stooq daily snapshot importer (revised design) | `stage-2c` | 2026-12-14 | Done |
 | – | Stage 10: Final integration and GitHub preparation | – | – | Not started |
 
 ### Stage 1: Project scaffold (`stage-1`)
@@ -248,18 +247,83 @@ and 3 size against the simulated account; `docs/paper_trading.md`.
 
 **Implemented but not verified:** none for this stage.
 
+### Stage 2C: Stooq daily snapshot importer (`stage-2c`)
+
+**Design change (user instruction, replaces the Stage 2C text in CLAUDE.md):**
+Stooq ends its data service on 2027-01-01, so there is no downloader, no API key
+and no network access. `scripts/import_stooq.py` (logic in `stooq_import.py`)
+imports only the symbols listed, from a local, already-unzipped bulk **daily**
+snapshot (`~/stooq-data/daily`, read-only), into git-ignored `data/stooq/`.
+
+**Snapshot findings (read-only inspection):** 13,507 files and 13,505 symbols
+(9,518 stock files and 3,989 ETF files; NASDAQ, NYSE and NYSE MKT). Files are
+`<symbol>.us.txt` in exchange folders with spaces and numbered subfolders, with
+the Stooq header (`PER=D`, `TIME=000000`, `YYYYMMDD` dates, no time zone).
+History runs from 1962 to 2026-12-11. Every last bar is between 2026-07-01 and
+2026-12-11 (survivorship). There are 7 empty files and 2 ETFs in two folders.
+Symbols use `_` for preferred shares (mapped to `.`) and `-` for share classes.
+Prices appear split- and dividend-adjusted, inferred from AAPL's 2020 split and
+the KO and COST dividend evidence; volumes are fractional. Stooq's terms page
+could not be read (empty response); secondary sources describe the data as
+non-commercial.
+
+**Added:** `--symbols` / `--symbols-file`, `--min-bars` (default 2,500, with
+skipped symbols listed with their bar counts), `--stocks-only`, `--overwrite`
+(never silent), and `--source` / `--dest`. Values are copied as original text
+(only the date is reformatted). Files with any problem are reported and not
+imported. Duplicates keep the longer history. The import writes `watchlist.csv`
+and `IMPORT_METADATA.json` (source, snapshot date, adjustment inference,
+survivorship and no-append warnings, per-file bar counts, date ranges, source
+path and SHA-256). The app prints "static adjusted snapshot to 2026-12-11;
+survivorship bias; not expected performance" at startup, at the top of
+backtest, comparison and experiment results, and on charts. `.gitignore` gains
+`data/stooq/`, `*.us.txt` and `IMPORT_METADATA.json`, and the secret scan now
+fails on any tracked market data.
+
+**Also fixed:** order levels (entry, stop, target) are rounded to whole cents
+before the risk check, and drafts must be in whole cents. Simulated fills are
+whole cents, rounded against the trader (buys up, sells down; a limit buy never
+exceeds the limit). Quantities were already whole shares.
+
+**Verified (run in this environment):**
+- `pytest`: 409 passed (39 new). The importer is tested on small fake snapshots
+  with the real folder layout: exact text preservation, CSV-provider loading of
+  fractional volumes and 7-decimal prices, metadata, `--min-bars`, `_`
+  symbols, duplicates, stocks-only, not found, invalid names, empty files,
+  every invalid-data case (header, PER, TIME, duplicate dates, non-positive,
+  field count, inconsistent OHLC), overwrite rules, the snapshot hashed
+  unchanged, CLI exit codes and messages, and the script wrapper. The app
+  caveat appears at startup and in backtest output, and not without metadata.
+  Git-ignore rules are checked with `git check-ignore`, and the secret scan
+  blocks committed market data (temp repo). Cent rounding is tested for helpers,
+  draft validation, drafting before the risk check, refusal when levels
+  collapse, all fills on adjusted prices, and the limit cap.
+- The CSV validator already accepted fractional volume and 3+ decimal prices
+  (now locked in by a test).
+- Real snapshot, by hand: AAPL, KO, SPY, FITB_K, IQEL, TGHL and ZZZZ imported to
+  a scratch folder in 0.45 s. AAPL's first row is identical to the source;
+  short, empty, duplicate and missing symbols were reported. The app showed the
+  caveat and ran a scan and a backtest on it. Nothing in `~/stooq-data` was
+  modified after 2026-12-14 00:27 (checked with `find -newermt`).
+- Ruff, Ruff format and strict mypy (43 files) are clean.
+
+**Implemented but not verified:** none for this stage. Your own ~20-symbol
+import has not been run (by design).
+
 ## Open issues / notes
 
 - Live Claude verification pending (see Stage 5).
 - Simulated fills at placement use the latest available bar (optimistic); a
   next-bar-open option would be more conservative.
+- Backtest per-share commissions are overstated on deeply adjusted early
+  history (imported data); a bps-only cost option would fix this.
+- The scanner's dollar-volume filter uses the mean of the 20 bars before the
+  latest bar (not only the latest bar); the price-range filter uses the latest
+  close only.
 - `CLAUDE.md` 6.2 describes the watchlist as "a text file of symbols"; the code
-  uses `watchlist.csv` (a `symbol` column) or `WATCHLIST` in `.env`. Not yet
-  reconciled.
+  uses `watchlist.csv` (a `symbol` column) or `WATCHLIST` in `.env`.
+- `CLAUDE.md` Stage 2C still describes a Stooq downloader with an API key; the
+  user replaced it for this task with the local-snapshot importer.
 - Time-of-day-adjusted intraday relative volume is not used by the scanner.
 - Scan criteria use code defaults; they are not yet editable from the menu or `.env`.
-- The test suite takes 25-100 s depending on machine load; menu tests compute
-  backtest history for scoring.
-- Resolved: scanner metrics come from `indicators.py` (Stage 3); logs go to
-  `LOG_FILE` and the terminal shows warnings only (Stage 8); risk checks now use
-  the simulated account instead of a flat one (Stage 2B).
+- The test suite takes 25-100 s depending on machine load.

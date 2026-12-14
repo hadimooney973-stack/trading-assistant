@@ -42,9 +42,13 @@ output/
 charts/
 
 # --- Market data and account-specific files ---
-# Only the placeholder and committed sample data are tracked.
+# Only the placeholder and committed synthetic sample data are tracked.
+# Imported or downloaded market data (licensed, e.g. Stooq) must never be committed.
 data/*
 !data/.gitkeep
 !data/sample/
+data/stooq/
+*.us.txt
+IMPORT_METADATA.json
 account_*.csv
 *_statement*.csv
