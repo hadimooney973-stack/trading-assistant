@@ -38,7 +38,8 @@ Applied to every provider's output, each logged with a row count:
 ## CSV format
 
 One file per symbol and bar size: `<CSV_DATA_DIR>/<SYMBOL>_<bar size>.csv`,
-for example `AAPL_1d.csv` and `AAPL_5min.csv`.
+for example `ALPHA_1d.csv` and `ALPHA_5min.csv` (the rows below are from the
+synthetic sample in `data/sample/`).
 
 ```csv
 timestamp,open,high,low,close,volume
@@ -118,7 +119,8 @@ DATA_SOURCE=csv CSV_DATA_DIR=data/stooq python -m trading_assistant
 - **Adjusted prices.** Prices appear split- and dividend-adjusted (inferred
   from the data; the source does not document it), and volumes are fractional
   because they are adjusted too. Old prices will **not** match historical
-  quotes; for example, AAPL's 1984 close is about $0.09. Returns are
+  quotes: for a stock with several splits, adjusted prices from the 1980s can
+  be a small fraction of the quoted price at the time. Returns are
   total-return-like, which is appropriate for backtests.
 - **Do not append new bars** to imported files. The snapshot is static and
   adjusted as of 2026-12-11; new raw bars would not share its adjustment, and

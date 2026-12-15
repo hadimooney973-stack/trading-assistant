@@ -272,9 +272,9 @@ Installation, configuration and the run commands (`python -m trading_assistant`
 or `trading-assistant`) are in the [README](../README.md#installation). It runs
 immediately on synthetic data with no setup.
 
-## 7. Status and verification (as of 2026-12-14)
+## 7. Status and verification (as of 2026-12-15)
 
-**Verified by automated tests.** 409 tests pass locally, with no credentials
+**Verified by automated tests.** 410 tests pass locally, with no credentials
 and no internet. GitHub Actions runs the same tests, plus linting (Ruff),
 strict type checking (mypy) and a secret scan, on Python 3.11 and 3.12 for
 every push. The tests cover:

@@ -59,7 +59,8 @@ This project explores a disciplined alternative:
   input, sub-score and weight.
 - **Claude is a critic, not a calculator**: it receives the computed data,
   must cite numbers by field, and is cross-checked. If it invents a number, its
-  answer is rejected.
+  answer is rejected. *Status: implemented, not verified* (tested only with a
+  mocked API; no real call has been made).
 - **Strategies are judged out of sample**, with explicit warnings about
   multiple testing, small samples and overfitting.
 - **Safety is enforced in code**: there is no brokerage code path at all,
@@ -177,12 +178,13 @@ and is git-ignored). See `.env.example` for every option.
 | Risk | `ACCOUNT_EQUITY` (also the simulated account's starting cash), `RISK_PER_TRADE_PCT`, `MAX_OPEN_POSITIONS`, `MAX_DAILY_LOSS_PCT`, `MAX_POSITION_EXPOSURE_PCT`, `MAX_TOTAL_EXPOSURE_PCT`, `MIN_RISK_REWARD` |
 | Output | `DATABASE_PATH`, `OUTPUT_DIR` (charts), `LOG_LEVEL`, `LOG_FILE` |
 
-**Claude.** Sign in once with Anthropic's CLI (`ant auth login`) or set
+**Claude (implemented, not verified).** Sign in once with Anthropic's CLI (`ant auth login`) or set
 `ANTHROPIC_API_KEY`, then set `ANTHROPIC_MODEL` (the example uses
 `claude-opus-5-5`). Calls happen only when you answer `y` in menu 2 or 3,
 because each call is billed. Without credentials, everything else keeps
 working. Check the integration with one real call:
-`python scripts/check_claude_analysis.py`.
+`python scripts/check_claude_analysis.py`. That call has not been made yet, so
+the live integration is **implemented, not verified**.
 
 ## Getting data
 
@@ -192,14 +194,14 @@ eight fictional tickers. To use your own data, set `DATA_SOURCE=csv` and point
 
 ```
 <CSV_DATA_DIR>/
-├── AAPL_1d.csv        daily bars (required for scanning)
-├── AAPL_5min.csv      5-minute bars (optional; intraday patterns are skipped without it)
+├── ALPHA_1d.csv       daily bars (required for scanning)
+├── ALPHA_5min.csv     5-minute bars (optional; intraday patterns are skipped without it)
 └── watchlist.csv      optional: one "symbol" column; otherwise every symbol with a file
 ```
 
 ```csv
 timestamp,open,high,low,close,volume
-2026-11-23,557.16,559.94,554.95,556.49,279294
+2026-11-23,557.16,564.49,538.59,558.0,7001972
 ```
 
 - Header names are case-insensitive. The time column may be called
@@ -236,8 +238,9 @@ DATA_SOURCE=csv CSV_DATA_DIR=data/stooq python -m trading_assistant
   imported. Symbols with fewer than `--min-bars` bars (default 2,500, about ten
   years) are skipped and listed with their counts.
 - **Adjusted prices:** prices appear split- and dividend-adjusted (an inference
-  from the data). **Old prices will not match historical quotes**; for example,
-  AAPL's 1984 close is about $0.09.
+  from the data). **Old prices will not match historical quotes**: for a stock
+  with several splits, adjusted prices from the 1980s can be a small fraction
+  of the quoted price at the time.
 - **Do not append new bars** to imported files. The snapshot is static and
   adjusted as of 2026-12-11, and new raw bars would not share its adjustment.
 - **Survivorship bias:** the snapshot omits companies delisted before mid-2026.
@@ -298,7 +301,7 @@ Each topic has a detailed document:
 | Indicators | Trailing windows only; NaN until a full window; formulas for all twelve indicators | [docs/indicators.md](docs/indicators.md) |
 | Strategies | Breakout above resistance, bull flag, opening range breakout, EMA 9/21 crossover, volume spike, VWAP reclaim | [docs/patterns_and_scoring.md](docs/patterns_and_scoring.md) |
 | Scoring | Nine documented 0–100 components with configurable weights; unavailable data excluded rather than guessed | [docs/patterns_and_scoring.md](docs/patterns_and_scoring.md) |
-| Claude | Advisory only, schema-validated, numeric cross-check, one retry | [docs/claude_integration.md](docs/claude_integration.md) |
+| Claude | Advisory only, schema-validated, numeric cross-check, one retry (implemented, not verified) | [docs/claude_integration.md](docs/claude_integration.md) |
 | Risk | Size = min(risk budget, per-stock exposure, total exposure, daily-loss room); hard rejections | [docs/risk_management.md](docs/risk_management.md) |
 | Backtesting | Next-bar-open entry, stop-first on ambiguous bars, commissions, slippage, fees | [docs/backtesting.md](docs/backtesting.md) |
 | Validation | Chronological 60/20/20 split, select on validation, test once, multiple-testing warnings | [docs/backtesting.md](docs/backtesting.md) |
@@ -379,7 +382,7 @@ errors of zero. There is no real edge to find.
 ## Testing and quality
 
 ```bash
-pytest                                  # 409 tests; no credentials or internet needed
+pytest                                  # 410 tests; no credentials or internet needed
 ruff check . && ruff format --check .   # lint and formatting
 mypy                                    # strict type checking (src, tests, scripts)
 python scripts/scan_secrets.py --history
@@ -404,8 +407,9 @@ Built in stages; see [PROGRESS.md](PROGRESS.md) for the log, separating what is
 - Verified: data layer, indicators, patterns, scoring, risk, backtesting,
   research, storage, charts, the simulated broker, and the menu (with Claude
   mocked).
-- Implemented, not yet verified live: the Claude integration needs credentials
-  (one real call via `scripts/check_claude_analysis.py`).
+- Implemented, not verified: the Claude integration. It is tested only with a
+  mocked API; no real call has been made (one real call via
+  `scripts/check_claude_analysis.py` would verify it).
 - Importer for a local Stooq daily snapshot (Stage 2C), verified on fake files
   in tests and on a few real symbols by hand.
 

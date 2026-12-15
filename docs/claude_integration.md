@@ -1,5 +1,10 @@
 # Claude integration
 
+> **Status: implemented, not verified.** Every test mocks the Claude API. No
+> real API call has been made in this project, so it is not known whether the
+> live service accepts the request and returns answers that pass the
+> cross-check.
+
 Code: `src/trading_assistant/claude_analyst.py`. Claude is an **advisory
 analyst**: it explains and critiques setups that Python has already detected,
 measured, scored and ranked.
@@ -85,7 +90,8 @@ menu 2 or 3, because each call is billed.
 
 ## Verification status
 
-All behaviour is covered by mocked tests (`tests/test_claude_analyst.py`,
+**Implemented, not verified.** All behaviour is covered by mocked tests (`tests/test_claude_analyst.py`,
 `tests/test_app.py`); automated tests never call the API.
 `scripts/check_claude_analysis.py` makes **one** real, billed call to confirm
-the live integration end to end once credentials are configured.
+the live integration end to end once credentials are configured; it has not
+been run yet.

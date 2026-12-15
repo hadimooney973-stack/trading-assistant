@@ -60,6 +60,7 @@ from trading_assistant.research import (
     DEFAULT_GRIDS,
     ExperimentReport,
     chronological_split,
+    combined_sessions,
     parameter_experiment,
     run_period,
 )
@@ -1124,7 +1125,7 @@ def compare_strategies_menu(settings: Settings, input_fn: InputFn) -> str:
         risk=settings.risk,
     )
     try:
-        periods = chronological_split(provider.get_bars(symbols[0], timeframe).index)
+        periods = chronological_split(combined_sessions(provider, symbols, timeframe))
         if mode == "1":
             results = compare_strategies(provider, symbols, base)
             detections = detect_all(provider, symbols, timeframe, base.patterns)

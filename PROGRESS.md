@@ -1,6 +1,6 @@
 # Progress
 
-Current stage: **Stage 2D complete** (documentation; done after Stage 2E). Next: Stage 10 (final integration and GitHub
+Current stage: **Stage 10 complete. All stages are done.** The repository is ready to be made public by its owner; it is still private. Next: Stage 10 (final integration and GitHub
 preparation), started only after the user types `continue`.
 
 **Change of objective (2026-12-12):** the project is now terminal-only, with no
@@ -27,6 +27,7 @@ the current design; Git history and the earlier tags keep the original text.
 | 11 | Stage 2C: Stooq daily snapshot importer (revised design) | `stage-2c` | 2026-12-14 | Done |
 | 12 | Stage 2E: Project overview documentation | `stage-2e` | 2026-12-14 | Done |
 | 13 | Stage 2D: Future IBKR integration roadmap (documentation only) | `stage-2d` | 2026-12-14 | Done |
+| 14 | Stage 10: Final integration and GitHub preparation | `stage-10` | 2026-12-15 | Done |
 | – | Stage 10: Final integration and GitHub preparation | – | – | Not started |
 
 ### Stage 1: Project scaffold (`stage-1`)
@@ -351,6 +352,71 @@ link; its safety rules (section 3) are unchanged.
 **Verified:** the full test suite, Ruff, Ruff format, strict mypy and the
 secret scans pass; `requirements.txt`, `pyproject.toml`, `.env.example` and
 `config.py` are unchanged.
+
+### Stage 10: Final integration and GitHub preparation (`stage-10`)
+
+**Verified (run on 2026-12-15):**
+- **Tests and checks.** 410 tests pass (one new); Ruff, Ruff format and strict
+  mypy (43 files) are clean; CI passes on Python 3.11 and 3.12.
+- **Clean install.** A fresh clone from GitHub, in a new virtual environment
+  with Python 3.12, installs without errors or warnings; all tests, Ruff and
+  mypy pass there, and the `trading-assistant` command starts. No broker or
+  IBKR package is installed.
+- **Security audit.**
+  - The secret scan of tracked files, staged changes and the full Git history
+    finds nothing.
+  - No `.env`, database, log, chart output, Stooq file or `IMPORT_METADATA.json`
+    has ever been committed on any branch or tag.
+  - Only `data/.gitkeep` and the synthetic `data/sample/` files (about 340 KB)
+    are tracked under `data/`.
+  - `.env.example` has only placeholders in every commit.
+- **Authors.** One author and committer identity in the whole history; all
+  commits carry a `Co-Authored-By: Claude Opus 5.5` trailer. One branch
+  (`main`); 14 annotated stage tags.
+- **Safety.** The guard tests pass:
+  - no broker or network code in any module except the Claude analyst;
+  - Claude cannot reach the order code;
+  - order entry is disabled by default;
+  - anything but `YES` sends nothing;
+  - a broker change after confirmation is caught;
+  - risk limits are re-checked.
+
+  Also checked by hand in the app:
+  - with order entry disabled, an order is only saved as a draft and no
+    `YES` prompt is offered;
+  - lowercase `yes` places nothing;
+  - `YES` places a simulated order;
+  - with `MIN_RISK_REWARD=3` every candidate is rejected and menu 9 refuses
+    to draft.
+- **End-to-end demo.** All menu options run on synthetic data and on 20
+  imported Stooq symbols, using a throwaway database with Claude disabled so
+  no billed call was possible. On the Stooq data:
+  - the snapshot caveat is printed at startup and in backtest and comparison
+    results;
+  - intraday patterns are skipped with a message, and intraday strategies are
+    not offered on daily data.
+
+  The simulated cash and equity were reconciled by hand.
+
+**Fixed:** train/validation/test periods were cut from the first watchlist
+symbol's dates only. This was harmless on synthetic data, where every symbol
+has the same dates. On the Stooq data, 10 of 20 symbols start before the first
+symbol (from 1962 versus 1984), so up to 22 years of their history counted in
+full-history results but in no period. The parameter experiment had the same
+problem.
+- **Fix.** Periods now come from the union of all symbols' sessions
+  (`research.combined_sessions`), with a regression test.
+- **After the fix.** Period trade counts add up to the full-history count, and
+  the trade-weighted period expectancy matches the overall figure.
+
+**Docs:**
+- The Claude integration is labelled **implemented, not verified** in the
+  README and `docs/claude_integration.md`; no real API call has been made.
+- A real Stooq-derived price example was removed from the README,
+  `docs/data.md` and `docs/backtesting.md`.
+- The README CSV example now shows a row from the synthetic sample.
+
+**Implemented, not verified:** the Claude integration (live API).
 
 ## Open issues / notes
 

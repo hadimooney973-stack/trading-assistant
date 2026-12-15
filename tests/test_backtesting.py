@@ -44,6 +44,7 @@ from trading_assistant.research import (
     Period,
     apply_params,
     chronological_split,
+    combined_sessions,
     expand_grid,
     parameter_experiment,
 )
@@ -370,6 +371,38 @@ def test_chronological_split_is_ordered_and_complete() -> None:
         chronological_split(index, 0.8, 0.3)
     with pytest.raises(ValueError):
         Period(name="train", start=date(2026, 2, 1), end=date(2026, 1, 1))
+
+
+class _StaggeredProvider(MarketDataProvider):
+    """LATE's history starts halfway through EARLY's, like real listings."""
+
+    def list_symbols(self) -> list[str]:
+        return ["LATE", "EARLY", "NONE"]
+
+    def _load_bars(self, symbol: str, bar_size: BarSize) -> pd.DataFrame:
+        bars = PROVIDER.get_daily_bars("ALPHA")
+        if symbol == "EARLY":
+            return bars
+        if symbol == "LATE":
+            return bars.iloc[len(bars) // 2 :]
+        raise DataUnavailableError(f"no data for {symbol}")
+
+
+def test_periods_cover_every_symbols_history() -> None:
+    """Regression: periods were cut from the first symbol only, so earlier history of
+    other symbols fell outside every period while still counting in full results."""
+    provider = _StaggeredProvider()
+    symbols = provider.list_symbols()
+    early = provider.get_bars("EARLY", BarSize.DAY_1).index
+    sessions = combined_sessions(provider, symbols, BarSize.DAY_1)
+    assert sessions.equals(pd.DatetimeIndex(early)) and sessions.is_monotonic_increasing
+    train, _, test = chronological_split(sessions)
+    assert train.start == early[0].date() and test.end == early[-1].date()
+    # The old behaviour (first symbol only) would have started training later.
+    late_only, _, _ = chronological_split(provider.get_bars(symbols[0], BarSize.DAY_1).index)
+    assert late_only.start > train.start
+    with pytest.raises(DataUnavailableError):
+        combined_sessions(provider, ["NONE"], BarSize.DAY_1)
 
 
 def test_apply_params_and_grid() -> None:

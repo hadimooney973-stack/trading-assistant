@@ -60,7 +60,12 @@ defaults to 0.
 
 1. **Chronological split**: sessions are cut 60/20/20 into train, validation and
    test, in time order. Shuffling a time series would leak the future into the
-   past.
+   past. The sessions are the union of every watchlist symbol's bars, so the
+   three periods together cover the full history of all symbols, even when
+   they start in different years. (Before Stage 10 the split used the first
+   symbol's dates only; on real data, earlier history of other symbols fell
+   outside every period.) With staggered listings the train period holds fewer
+   symbols than later periods.
 2. **Separate period runs**: each period is its own backtest, and positions are
    closed at the period end. Indicators warm up on earlier bars, which uses
    only past data.
@@ -114,8 +119,8 @@ synthetic data is useful for showing what overfitting looks like.
     all invariant to adjustment.
   - **Per-share commission is not.** The cost model's $0.005 per share with a $1
     minimum uses the dollar level. On deeply adjusted early history it
-    overstates costs; AAPL's adjusted 1984 price is about $0.09, so $0.005 is
-    about 5.7% per side. Prefer recent periods for cost-sensitive comparisons.
+    overstates costs; at a hypothetical adjusted price of $0.10, $0.005 per share
+    is 5% per side. Prefer recent periods for cost-sensitive comparisons.
   - **Buy-and-hold figures are adjusted total returns.** They are not price
     returns.
 

@@ -42,7 +42,7 @@ from trading_assistant.backtesting import (
     Detections,
     run_backtest,
 )
-from trading_assistant.data_provider import MarketDataProvider
+from trading_assistant.data_provider import BarSize, DataUnavailableError, MarketDataProvider
 from trading_assistant.patterns import PatternName
 
 logger = logging.getLogger(__name__)
@@ -94,6 +94,27 @@ def chronological_split(
         for name, (a, b) in zip(names, bounds, strict=True)
     ]
     return periods[0], periods[1], periods[2]
+
+
+def combined_sessions(
+    provider: MarketDataProvider, symbols: Sequence[str], bar_size: BarSize
+) -> pd.DatetimeIndex:
+    """All bar timestamps of every symbol, merged and sorted (symbols without data are skipped).
+
+    Periods must be cut from this union, not from one symbol's history: symbols
+    can start in different years, and bars before the first symbol's history
+    would otherwise fall outside every period while still counting in
+    full-history results.
+    """
+    indexes = []
+    for symbol in symbols:
+        try:
+            indexes.append(pd.DatetimeIndex(provider.get_bars(symbol, bar_size).index))
+        except DataUnavailableError:
+            continue
+    if not indexes:
+        raise DataUnavailableError(f"no {bar_size.value} bars for any symbol")
+    return pd.DatetimeIndex(indexes[0].append(indexes[1:]).unique()).sort_values()
 
 
 def run_period(
